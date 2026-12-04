@@ -1,0 +1,19 @@
+name: Mirror to CNB
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror to CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          git clone --mirror https://github.com/listentodella/sigpilot.git sigpilot-mirror
+          cd sigpilot-mirror
+          git remote set-url --push origin "https://cnb:${CNB_TOKEN}@cnb.cool/Walker-2026/sigpilot.git"
+          git push --force --all origin
+          git push --force --tags origin
