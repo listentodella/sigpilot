@@ -12,8 +12,7 @@ jobs:
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
-          git clone --mirror https://github.com/listentodella/sigpilot.git sigpilot-mirror
+          git clone --bare https://github.com/listentodella/sigpilot.git sigpilot-mirror
           cd sigpilot-mirror
           git remote set-url --push origin "https://cnb:${CNB_TOKEN}@cnb.cool/Walker-2026/sigpilot.git"
-          git push --force --all origin
-          git push --force --tags origin
+          git push --force origin 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
