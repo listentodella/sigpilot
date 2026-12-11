@@ -6,7 +6,7 @@
 frontend build, then produces these client artifacts:
 
 - macOS arm64/x64: `.app.zip`
-- Windows x64: portable `.zip` containing the application `.exe` and resources
+- Windows x64: portable `.zip` with the app, MCP bridge and resources
 - Linux x64: `.AppImage` and `.deb`
 
 All jobs use standard GitHub-hosted runners: checks and Linux use `ubuntu-22.04`,
@@ -15,6 +15,10 @@ Windows uses `windows-2022`, and macOS uses `macos-15` (Apple Silicon) and
 Node 22 is installed before pnpm 11; pnpm is available before its store cache is
 configured. Rust caches include compiled targets in the workspace `target`
 directory, with separate debug-check and target-specific release keys.
+
+The checks job prepares the MCP bridge before testing the Rust workspace. On a
+clean checkout, run `node scripts/prepare-mcp-bridge.mjs --profile dev` before
+`cargo test --workspace` so Tauri can find its sidecar.
 
 Pushes of `v*` tags build all platforms. Manual dispatch offers `windows` (the
 default, bypassing the separate checks job) or `all`. Every client job requires

@@ -115,6 +115,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Prepare MCP bridge for workspace tests
+        run: node scripts/prepare-mcp-bridge.mjs --profile dev
+
       - name: Test Rust workspace
         run: cargo test --workspace
 
@@ -202,9 +205,11 @@ jobs:
           Remove-Item -LiteralPath $portableRoot -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $portableRoot | Out-Null
           Copy-Item -LiteralPath $executable -Destination (Join-Path $portableRoot "SigPilot.exe")
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot-mcp-bridge.exe") -Destination $portableRoot
           Copy-Item -LiteralPath "resources" -Destination $portableRoot -Recurse
 
           $requiredPaths = @(
+            "sigpilot-mcp-bridge.exe",
             "resources/bitstreams/hspi_ddr.bin",
             "resources/bitstreams/hspi_ddr_RST.bin",
             "resources/native/sigrok-analyzer-sidecar/sigpilot-sigrok-sidecar.exe",

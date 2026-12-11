@@ -21,7 +21,7 @@ import type {
 import type { LogLevel } from "./logger.ts";
 import type { ProtocolTriggerConfig } from "./protocolTrigger.ts";
 import type { WaveformAnnotationShape } from "./waveformAnnotations";
-import { currentRemoteRuntime, saveBrowserFile } from "./remoteRuntime";
+import { currentRemoteRuntime, saveBrowserFile } from "./remoteRuntime.ts";
 import {
   cancelWebUsbCapture,
   isWebUsbDemoDevice,
@@ -39,7 +39,7 @@ import {
   webUsbNearestTransition,
   prepareWebUsbDevice,
   webUsbTile,
-} from "../webusb/bridge";
+} from "../webusb/bridge.ts";
 
 export type DeviceKind = "Fake" | "Usb";
 

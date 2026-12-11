@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { currentRemoteRuntime, workbenchRequestId } from "./remoteRuntime";
-import { sessionPath } from "./remote";
+import { currentRemoteRuntime, workbenchRequestId } from "./remoteRuntime.ts";
+import { sessionPath } from "./remote.ts";
 import type { WaveformAnnotation, SessionView, SaleaeAnalyzerMetadata } from "./api";
 import type { PresentationStatus } from "./presentation";
 import { timingMarkerExactColor, type UiTimingMarker, type TimingMarkerColor } from "./timingMarkers.ts";

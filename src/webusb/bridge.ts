@@ -1,9 +1,7 @@
-import resetUrl from "../../resources/bitstreams/hspi_ddr_RST.bin?url";
-import mainUrl from "../../resources/bitstreams/hspi_ddr.bin?url";
-import { savePxcap, tileFor } from "./waveform";
+import { savePxcap, tileFor } from "./waveform.ts";
 import type { Capture, CaptureProfile } from "./model";
 import type { CaptureCallbacks, CaptureSettings, CaptureSummary, HardwareCaptureCapabilities, DeviceInfo, WaveformRequest, WaveformTile, NearestDigitalTransition, DigitalPointMeasurement, DigitalRangeMeasurementStats } from "../lib/api";
-import { filters, identify, sameDevice, usbBus, type UsbDevice } from "./usb";
+import { filters, identify, sameDevice, usbBus, type UsbDevice } from "./usb.ts";
 import type { Reply, Request } from "./model";
 
 let runtimeEnabled = false;
@@ -183,7 +181,10 @@ export async function connectWebUsbDevice(device?: UsbDevice) {
   post({
     kind: "connect",
     device: identify(next),
-    files: [resetUrl, mainUrl].map((url) => new URL(url, document.baseURI).href),
+    files: [
+      new URL("../../resources/bitstreams/hspi_ddr_RST.bin", import.meta.url).href,
+      new URL("../../resources/bitstreams/hspi_ddr.bin", import.meta.url).href,
+    ],
   });
   return connected;
 }

@@ -6,7 +6,7 @@ import type {
   SigrokDecoderCatalogItem, TrimCaptureRequest, ViewIntent, ViewLimits,
 } from "./api";
 import type { ProtocolTriggerConfig } from "./protocolTrigger";
-import { RemoteError, remoteId, remoteJson, remoteRequest, sessionPath, type RemoteConnection, type RemoteJob, type RemoteSessions } from "./remote";
+import { RemoteError, remoteId, remoteJson, remoteRequest, sessionPath, type RemoteConnection, type RemoteJob, type RemoteSessions } from "./remote.ts";
 import type { CaptureRef, WorkbenchEvent, WorkbenchSnapshot } from "./workbench";
 
 type RemoteEvent =
@@ -70,6 +70,7 @@ export function pickBrowserCapture(): Promise<File | null> {
 }
 
 export class RemoteRuntime {
+  readonly connection: RemoteConnection;
   private readonly controller = new AbortController();
   private readonly references = new Map<string, CaptureRef>();
   private readonly pendingReferences = new Map<string, Promise<CaptureRef>>();
@@ -79,7 +80,8 @@ export class RemoteRuntime {
   private readonly jobs = new Map<string, string>();
   private catalogRequest: Promise<RemoteCatalogEntry[]> | null = null;
 
-  constructor(readonly connection: RemoteConnection) {
+  constructor(connection: RemoteConnection) {
+    this.connection = connection;
     active = this;
   }
 

@@ -70,11 +70,14 @@ export function sameDevice(a: UsbId, b: UsbId) {
 }
 
 export class UsbTransport {
+  readonly device: UsbDevice;
   readonly controller = new AbortController();
   get signal() {
     return this.controller.signal;
   }
-  constructor(readonly device: UsbDevice) {}
+  constructor(device: UsbDevice) {
+    this.device = device;
+  }
 
   // Close releases both claimed interfaces and aborts outstanding bulk reads.
   // Always check cancellation after open: a late open can succeed after a timeout.
