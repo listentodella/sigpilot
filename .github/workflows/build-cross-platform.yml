@@ -215,7 +215,7 @@ jobs:
             "resources/native/sigrok-analyzer-sidecar/sigpilot-sigrok-sidecar.exe",
             "resources/native/sigrok-analyzer-sidecar/decoders/c_decoders",
             "resources/native/sigrok-analyzer-sidecar/decoders/python_decoders",
-            "resources/native/sigrok-analyzer-sidecar/python-runtime",
+            "resources/native/python-runtime/bin/python.exe",
             "resources/native/saleae-analyzer-sidecar/sigpilot-saleae-analyzer-sidecar.exe",
             "resources/native/saleae-analyzer-sidecar/runtime"
           )
