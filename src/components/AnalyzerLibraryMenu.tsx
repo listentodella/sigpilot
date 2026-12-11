@@ -11,6 +11,7 @@ export interface AnalyzerLibraryChoice {
   description?: string | null;
   name: string;
   runnerStatus?: string | null;
+  disabledReason?: string;
   source: string;
 }
 
@@ -105,14 +106,15 @@ export function AnalyzerLibraryMenu({
         {activeGroup?.choices.map((choice) => (
           <button
             key={analyzerCatalogChoiceKey(choice)}
+            disabled={Boolean(choice.disabledReason)}
             onClick={() => onSelect(choice)}
-            title={choice.description ?? undefined}
+            title={choice.disabledReason ?? choice.description ?? undefined}
             type="button"
           >
             <span>{choice.name}</span>
             {choice.runnerStatus && (
-              <small className={choice.runnerStatus !== "catalog_only" ? "runnable" : ""}>
-                {sigrokCatalogRunnerLabel(choice.runnerStatus)}
+              <small className={!choice.disabledReason && choice.runnerStatus !== "catalog_only" ? "runnable" : ""}>
+                {choice.disabledReason ? t("remote:decoderUnavailableLabel") : sigrokCatalogRunnerLabel(choice.runnerStatus)}
               </small>
             )}
           </button>

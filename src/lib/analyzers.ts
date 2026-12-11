@@ -108,6 +108,7 @@ export interface UiAnalyzerInstance {
   nativeChannels: Record<string, number | null>;
   nativeOptions: Record<string, boolean | number | string>;
   nativeRunnerStatus?: string | null;
+  nativeCatalogForm?: boolean;
   nativeCatalogKind?: string | null;
   nativeCatalogDescription?: string | null;
   nativeCatalogTags?: string[];
@@ -586,7 +587,7 @@ export function createAnalyzerInstanceFromSaleaeCatalog(
 
 export function analyzerChannelRoles(analyzer: UiAnalyzerInstance): AnalyzerChannelRole[] {
   if (analyzer.hla) return [{ channel: analyzer.channel, hasBubbles: true, hasMarkers: false, title: "HLA" }];
-  if (analyzer.type === "I2C") {
+  if (!analyzer.nativeCatalogForm && analyzer.type === "I2C") {
     return [
       {
         channel: analyzer.i2cSdaChannel,
@@ -603,7 +604,7 @@ export function analyzerChannelRoles(analyzer: UiAnalyzerInstance): AnalyzerChan
     ];
   }
 
-  if (analyzer.type === "SPI") {
+  if (!analyzer.nativeCatalogForm && analyzer.type === "SPI") {
     return [
       analyzer.spiMosiChannel === null
         ? null
@@ -640,7 +641,7 @@ export function analyzerChannelRoles(analyzer: UiAnalyzerInstance): AnalyzerChan
     ].filter((role): role is AnalyzerChannelRole => role !== null);
   }
 
-  const nativeDefinition = nativeAnalyzerDefinition(analyzer.type);
+  const nativeDefinition = analyzer.nativeCatalogForm ? null : nativeAnalyzerDefinition(analyzer.type);
   if (nativeDefinition) return nativeDefinition.channelRoles(analyzer);
   if (Array.isArray(analyzer.nativeCatalogChannels)) {
     const roles = analyzer.nativeCatalogChannels
@@ -736,7 +737,7 @@ export function analyzerDecodeSettings(analyzer: UiAnalyzerInstance, analyzers: 
       upstream,
     } };
   }
-  if (analyzer.type === "Async Serial") {
+  if (!analyzer.nativeCatalogForm && analyzer.type === "Async Serial") {
     return {
       protocol: "Uart",
       settings: {
@@ -750,7 +751,7 @@ export function analyzerDecodeSettings(analyzer: UiAnalyzerInstance, analyzers: 
       },
     };
   }
-  if (analyzer.type === "I2C") {
+  if (!analyzer.nativeCatalogForm && analyzer.type === "I2C") {
     return {
       protocol: "I2c",
       settings: {
@@ -759,7 +760,7 @@ export function analyzerDecodeSettings(analyzer: UiAnalyzerInstance, analyzers: 
       },
     };
   }
-  if (analyzer.type === "SPI") {
+  if (!analyzer.nativeCatalogForm && analyzer.type === "SPI") {
     if (analyzer.spiClockChannel === null) return null;
     return {
       protocol: "Spi",

@@ -1,4 +1,5 @@
 //! Remote browser adapter. Shared captures remain owned by the host workbench.
+mod analysis;
 mod auth;
 pub mod events;
 mod operations;
@@ -15,7 +16,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sigpilot_core::{
-    AnalyzerDecodeSettings, CaptureSettings, DeviceInfo, HardwareCaptureCapabilities,
+    protocol_trigger::ProtocolTriggerConfig, AnalyzerDecodeSettings, CaptureSettings, DeviceInfo, HardwareCaptureCapabilities, PwmSettings,
 };
 use sigpilot_workbench::WorkbenchService;
 use std::{
@@ -32,11 +33,18 @@ pub type CaptureFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Se
 pub trait CaptureController: Send + Sync {
     fn devices(&self) -> Result<Vec<DeviceInfo>, String>;
     fn capabilities(&self, id: &str) -> Result<HardwareCaptureCapabilities, String>;
+    fn prepare(&self, _id: String) -> CaptureFuture {
+        Box::pin(async { Err("Remote device preparation is unavailable".into()) })
+    }
+    fn pwm(&self, _id: String, _settings: PwmSettings) -> CaptureFuture {
+        Box::pin(async { Err("PWM is unavailable for this device".into()) })
+    }
     fn start(
         &self,
         session_id: String,
         settings: CaptureSettings,
         analyzers: Vec<AnalyzerDecodeSettings>,
+        protocol_trigger: Option<ProtocolTriggerConfig>,
     ) -> CaptureFuture;
     fn cancel(&self, session_id: &str) -> Result<(), String>;
 }
@@ -46,12 +54,23 @@ pub struct Asset {
 }
 pub type Assets = Arc<dyn Fn(&str) -> Option<Asset> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareMode {
+    #[default]
+    Protected,
+    #[serde(rename = "public_view")]
+    Public,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub port: u16,
     pub listen_on_lan: bool,
     pub public_url: String,
+    #[serde(default)]
+    pub share_mode: ShareMode,
     pub can_edit: bool,
     pub can_capture: bool,
 }
@@ -61,6 +80,7 @@ impl Default for Settings {
             port: 10532,
             listen_on_lan: false,
             public_url: "http://127.0.0.1:10532".into(),
+            share_mode: ShareMode::default(),
             can_edit: false,
             can_capture: false,
         }
@@ -146,6 +166,8 @@ pub(crate) struct Service {
     pub jobs: Mutex<Vec<CaptureJob>>,
     pub owners: Mutex<std::collections::HashMap<String, String>>,
     pub permits: Arc<Semaphore>,
+    viewports: Mutex<operations::Viewports>,
+    analysis: analysis::Analysis,
     pub polls: Arc<Semaphore>,
     pub directory: PathBuf,
     pub assets: Assets,
@@ -153,7 +175,7 @@ pub(crate) struct Service {
 
 pub struct RemoteServer {
     service: Arc<Service>,
-    access_code: String,
+    access_code: Option<String>,
     shutdown: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -182,7 +204,7 @@ impl RemoteServer {
             settings.port,
         ))
         .await?;
-        let code = auth::secret();
+        let code = (settings.share_mode == ShareMode::Protected).then(auth::secret);
         let service = Arc::new(Service {
             workbench,
             controller,
@@ -191,10 +213,12 @@ impl RemoteServer {
             host: origin.split_once("://").unwrap().1.into(),
             origin,
             cookie: format!("sigpilot_remote_{}", uuid::Uuid::new_v4().simple()),
-            authorization: Mutex::new(auth::Authorization::new(&code)),
+            authorization: Mutex::new(auth::Authorization::new(code.as_deref())),
             jobs: Mutex::new(vec![]),
             owners: Mutex::default(),
             permits: Arc::new(Semaphore::new(2)),
+            viewports: Mutex::default(),
+            analysis: Default::default(),
             polls: Arc::new(Semaphore::new(16)),
             directory,
             assets,
@@ -219,7 +243,7 @@ impl RemoteServer {
         Status {
             enabled: !self.task.is_finished(),
             settings: self.service.settings.clone(),
-            access_code: Some(self.access_code.clone()),
+            access_code: self.access_code.clone(),
             clients: self.service.authorization.lock().unwrap().clients(),
         }
     }
@@ -279,6 +303,11 @@ fn token<'a>(s: &Service, r: &'a Request) -> Option<&'a str> {
             (k == s.cookie).then_some(v)
         })
 }
+
+fn request_client(s: &Service, request: &Request, auth: &mut auth::Authorization) -> Option<auth::Client> {
+    token(s, request).and_then(|token| auth.client(token))
+}
+
 async fn trusted(State(s): State<Arc<Service>>, r: Request, next: Next) -> Response {
     if r.headers().get(header::HOST).and_then(|h| h.to_str().ok()) != Some(s.host.as_str())
         || r.headers()
@@ -302,12 +331,9 @@ async fn trusted(State(s): State<Arc<Service>>, r: Request, next: Next) -> Respo
     response
 }
 async fn authorized(State(s): State<Arc<Service>>, mut r: Request, next: Next) -> Response {
-    let client = token(&s, &r).and_then(|t| s.authorization.lock().unwrap().client(t));
+    let client = request_client(&s, &r, &mut s.authorization.lock().unwrap());
     let Some(client) = client else {
-        return failure(
-            StatusCode::UNAUTHORIZED,
-            "Connect with the access code shown on the host",
-        );
+        return connection_required();
     };
     r.extensions_mut().insert(client);
     next.run(r).await
@@ -318,7 +344,16 @@ struct Login {
     code: String,
     name: String,
 }
-async fn login(State(s): State<Arc<Service>>, body: axum::body::Bytes) -> Response {
+async fn login(State(s): State<Arc<Service>>, request: Request) -> Response {
+    if s.settings.share_mode != ShareMode::Protected {
+        return admission_response(&s, Err(auth::LoginError::Unavailable));
+    }
+    if let Some(client) = request_client(&s, &request, &mut s.authorization.lock().unwrap()) {
+        return connection_response(&s, Some(client));
+    }
+    let Ok(body) = axum::body::to_bytes(request.into_body(), 1024).await else {
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "Invalid login body");
+    };
     let Ok(v) = serde_json::from_slice::<Login>(&body) else {
         return failure(StatusCode::BAD_REQUEST, "Invalid login");
     };
@@ -328,7 +363,22 @@ async fn login(State(s): State<Arc<Service>>, body: axum::body::Bytes) -> Respon
             "Invalid access code or browser name",
         );
     }
-    match s.authorization.lock().unwrap().login(&v.code, &v.name) {
+    let grant = s.authorization.lock().unwrap().login(&v.code, &v.name);
+    admission_response(&s, grant)
+}
+
+async fn connect_public(State(s): State<Arc<Service>>, request: Request) -> Response {
+    let mut auth = s.authorization.lock().unwrap();
+    if auth.is_public() {
+        if let Some(client) = request_client(&s, &request, &mut auth) {
+            return connection_response(&s, Some(client));
+        }
+    }
+    admission_response(&s, auth.connect_public())
+}
+
+fn admission_response(s: &Service, grant: Result<(String, auth::Client), auth::LoginError>) -> Response {
+    match grant {
         Ok((token, client)) => {
             let cookie = format!(
                 "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800{}",
@@ -339,36 +389,46 @@ async fn login(State(s): State<Arc<Service>>, body: axum::body::Bytes) -> Respon
                     ""
                 }
             );
-            let mut r = response(
-                json!({"client":client,"can_edit":s.settings.can_edit,"can_capture":s.settings.can_capture}),
-            );
+            let mut r = connection_response(s, Some(client));
             r.headers_mut()
                 .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
             r
         }
-        Err(e) => failure(
-            if e.starts_with("Too many") {
-                StatusCode::TOO_MANY_REQUESTS
-            } else {
-                StatusCode::UNAUTHORIZED
-            },
-            e,
-        ),
+        Err(auth::LoginError::RateLimited) => failure(StatusCode::TOO_MANY_REQUESTS, "Too many attempts; wait 30 seconds"),
+        Err(auth::LoginError::InvalidCode) => failure(StatusCode::UNAUTHORIZED, "Invalid access code"),
+        Err(auth::LoginError::Occupied) => failure(StatusCode::CONFLICT, "Another browser is connected. Ask it to sign out or revoke its access on the host."),
+        Err(auth::LoginError::Unavailable) => failure(StatusCode::FORBIDDEN, "This connection method is not enabled"),
     }
 }
-async fn connection(
-    State(s): State<Arc<Service>>,
-    Extension(client): Extension<auth::Client>,
-) -> Response {
-    response(
-        json!({"client":client,"can_edit":s.settings.can_edit,"can_capture":s.settings.can_capture}),
-    )
+
+fn connection_required() -> Response {
+    failure(StatusCode::UNAUTHORIZED, "Connect a browser before using the remote workbench")
+}
+
+fn connection_response(s: &Service, client: Option<auth::Client>) -> Response {
+    response(json!({
+        "client": client,
+        "share_mode": s.settings.share_mode,
+        "can_edit": s.settings.can_edit,
+        "can_capture": s.settings.can_capture,
+    }))
+}
+
+async fn connection(State(s): State<Arc<Service>>, request: Request) -> Response {
+    let mut auth = s.authorization.lock().unwrap();
+    let client = request_client(&s, &request, &mut auth);
+    if client.is_some() || auth.is_public() {
+        connection_response(&s, client)
+    } else {
+        connection_required()
+    }
 }
 async fn logout(
     State(s): State<Arc<Service>>,
     Extension(client): Extension<auth::Client>,
 ) -> Response {
     s.authorization.lock().unwrap().revoke(&client.id);
+    s.events.publish(json!({"kind":"authorization_changed"}));
     response(json!({"ok":true}))
 }
 async fn asset(State(s): State<Arc<Service>>, r: Request) -> Response {
@@ -396,11 +456,12 @@ async fn asset(State(s): State<Arc<Service>>, r: Request) -> Response {
 }
 fn router(s: Arc<Service>) -> Router {
     let api = operations::router()
-        .route("/connection", get(connection))
+        .merge(analysis::router())
         .route("/logout", post(logout))
         .layer(middleware::from_fn_with_state(s.clone(), authorized));
     Router::new()
         .route("/api/v1/login", post(login))
+        .route("/api/v1/connection", get(connection).post(connect_public))
         .nest("/api/v1", api)
         .fallback(asset)
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -411,6 +472,21 @@ fn router(s: Arc<Service>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_without_a_share_mode_remain_protected() {
+        let settings: Settings = serde_json::from_value(json!({
+            "port": 10532,
+            "listen_on_lan": true,
+            "public_url": "http://192.168.1.20:10532",
+            "can_edit": true,
+            "can_capture": true,
+        }))
+        .unwrap();
+        assert_eq!(settings.share_mode, ShareMode::Protected);
+        assert!(settings.can_edit && settings.can_capture);
+    }
+
     #[test]
     fn configured_origins_are_explicit_and_private_http_only() {
         for url in [

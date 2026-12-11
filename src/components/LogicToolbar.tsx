@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -12,11 +12,14 @@ import { analyzerCatalogChoiceKey } from "../lib/analyzers";
 import { CaptureMemoryUsage } from "../lib/api";
 import { AnalyzerLibraryChoice, AnalyzerLibraryMenu } from "./AnalyzerLibraryMenu";
 import { MemoryBufferControl } from "./MemoryBufferControl";
+import { CaptureToolbarButton, ToolbarButton, WorkbenchToolbar, type ToolbarButtonProps } from "./WorkbenchToolbar";
 
 type MenuName = "analyzers" | "markers" | null;
 
 interface LogicToolbarProps {
   busy: boolean;
+  captureDisabledReason?: string;
+  editDisabledReason?: string;
   hasCapture: boolean;
   memoryUsage: CaptureMemoryUsage | null;
   readOnly: boolean;
@@ -31,6 +34,8 @@ interface LogicToolbarProps {
 
 export function LogicToolbar({
   busy,
+  captureDisabledReason,
+  editDisabledReason,
   hasCapture,
   memoryUsage,
   readOnly,
@@ -57,137 +62,99 @@ export function LogicToolbar({
     return () => document.removeEventListener("pointerdown", handlePointerDown);
   }, []);
 
-  const captureTooltip = busy
+  const captureTooltip = captureDisabledReason ?? (busy
     ? t("stop")
     : readOnly
       ? t("readOnlyCaptureHint")
-      : t("start");
+      : t("start"));
 
   return (
-    <div className="saleaeToolbarWrapper" ref={rootRef}>
-      <div className="saleaeToolbar" role="toolbar" aria-label={t("captureTools")}>
-        <div className="saleaeCaptureButtons">
-          <ToolbarButton
-            className="saleaeCaptureButton"
-            disabled={!busy && readOnly}
-            isActive={busy}
-            title={captureTooltip}
-            onClick={busy ? onStop : onStart}
-          >
-            {busy ? <StopRecordingIcon /> : <StartRecordingIcon />}
-            {!busy && readOnly && <span className="saleaeCaptureErrorBadge" aria-hidden="true" />}
-          </ToolbarButton>
-        </div>
-
-        <PopoverButton
-          isActive={openMenu === "analyzers"}
-          title={t("addAnalyzer")}
-          onClick={() => setOpenMenu((current) => (current === "analyzers" ? null : "analyzers"))}
-        >
-          <AnalyzersIcon />
-          {openMenu === "analyzers" ? <ChevronUp size={10} strokeWidth={2} /> : <ChevronDown size={10} strokeWidth={2} />}
-        </PopoverButton>
-        {openMenu === "analyzers" && (
-          <ToolbarMenu className="analyzerMenu">
-            <AnalyzerLibraryMenu
-              choices={availableAnalyzers}
-              onSelect={(choice) => {
-                setOpenMenu(null);
-                onCommand(AnalyzerCommands.AddAnalyzer, {
-                  analyzerBackend: choice.backend,
-                  analyzerCatalogId: choice.catalogItem?.id ?? undefined,
-                  analyzerKey: analyzerCatalogChoiceKey(choice),
-                  analyzerName: choice.name,
-                });
-              }}
-            />
-          </ToolbarMenu>
-        )}
-
-        <ToolbarButton
-          disabled={busy || !hasCapture}
-          title={
-            busy || !hasCapture ? t("rangeMeasurementDisabled") : t("addRangeMeasurement")
-          }
-          onClick={() => onCommand(MeasurementCommands.AddRange)}
-        >
-          <RangeMeasurementIcon />
-        </ToolbarButton>
-
-        <PopoverButton
-          isActive={openMenu === "markers"}
-          title={t("addTimingMarkers")}
-          onClick={() => setOpenMenu((current) => (current === "markers" ? null : "markers"))}
-        >
-          <TimingMarkersIcon />
-          {openMenu === "markers" ? <ChevronUp size={10} strokeWidth={2} /> : <ChevronDown size={10} strokeWidth={2} />}
-        </PopoverButton>
-        {openMenu === "markers" && (
-          <ToolbarMenu className="markerMenu">
-            <button
-              className="toolbarMenuItem"
-              onClick={() => {
-                setOpenMenu(null);
-                onCommand(MarkerCommands.AddPair);
-              }}
-            >
-              <span>{t("addMarkerPair")}</span>
-              <small>A1 / A2</small>
-            </button>
-            <button
-              className="toolbarMenuItem"
-              onClick={() => {
-                setOpenMenu(null);
-                onCommand(MarkerCommands.AddMarker);
-              }}
-            >
-              <span>{t("addSingleMarker")}</span>
-              <small>T1</small>
-            </button>
-          </ToolbarMenu>
-        )}
-      </div>
-
-      <MemoryBufferControl
-        busy={busy}
-        memoryUsage={memoryUsage}
+    <WorkbenchToolbar
+      ref={rootRef}
+      hasCapture={hasCapture}
+      onZoomIn={onZoomIn}
+      onZoomOut={onZoomOut}
+      onFit={onFit}
+      overlay={<MemoryBufferControl busy={busy} memoryUsage={memoryUsage} />}
+    >
+      <CaptureToolbarButton
+        disabled={Boolean(captureDisabledReason) || (!busy && readOnly)}
+        recording={busy}
+        title={captureTooltip}
+        onClick={busy ? onStop : onStart}
+        warning={Boolean(captureDisabledReason) || (!busy && readOnly)}
       />
 
-      <div className="saleaeToolbarAux" aria-label={t("viewTools")}>
-        <ToolbarIconButton title={t("zoomIn")} disabled={!hasCapture} onClick={onZoomIn}>
-          <ZoomIn size={14} />
-        </ToolbarIconButton>
-        <ToolbarIconButton title={t("zoomOut")} disabled={!hasCapture} onClick={onZoomOut}>
-          <ZoomOut size={14} />
-        </ToolbarIconButton>
-        <ToolbarIconButton title={t("fitCapture")} disabled={!hasCapture} onClick={onFit}>
-          <Maximize2 size={14} />
-        </ToolbarIconButton>
-      </div>
-    </div>
-  );
-}
+      <PopoverButton
+        isActive={openMenu === "analyzers"}
+        disabled={Boolean(editDisabledReason)}
+        title={editDisabledReason ?? t("addAnalyzer")}
+        onClick={() => setOpenMenu((current) => (current === "analyzers" ? null : "analyzers"))}
+      >
+        <AnalyzersIcon />
+        {openMenu === "analyzers" ? <ChevronUp size={10} strokeWidth={2} /> : <ChevronDown size={10} strokeWidth={2} />}
+      </PopoverButton>
+      {openMenu === "analyzers" && !editDisabledReason && (
+        <ToolbarMenu className="analyzerMenu">
+          <AnalyzerLibraryMenu
+            choices={availableAnalyzers}
+            onSelect={(choice) => {
+              setOpenMenu(null);
+              onCommand(AnalyzerCommands.AddAnalyzer, {
+                analyzerBackend: choice.backend,
+                analyzerCatalogId: choice.catalogItem?.id ?? undefined,
+                analyzerKey: analyzerCatalogChoiceKey(choice),
+                analyzerName: choice.name,
+              });
+            }}
+          />
+        </ToolbarMenu>
+      )}
 
-interface ToolbarButtonProps {
-  children: ReactNode;
-  className?: string;
-  disabled?: boolean;
-  isActive?: boolean;
-  title: string;
-  onClick: () => void;
-}
+      <ToolbarButton
+        disabled={busy || !hasCapture}
+        title={
+          busy || !hasCapture ? t("rangeMeasurementDisabled") : t("addRangeMeasurement")
+        }
+        onClick={() => onCommand(MeasurementCommands.AddRange)}
+      >
+        <RangeMeasurementIcon />
+      </ToolbarButton>
 
-function ToolbarButton({ children, className = "", disabled = false, isActive = false, title, onClick }: ToolbarButtonProps) {
-  return (
-    <button
-      className={`saleaeToolbarItem saleaeToolbarButton ${isActive ? "active" : ""} ${className}`}
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      type="button"
-    >
-      {children}
-    </button>
+      <PopoverButton
+        isActive={openMenu === "markers"}
+        disabled={Boolean(editDisabledReason)}
+        title={editDisabledReason ?? t("addTimingMarkers")}
+        onClick={() => setOpenMenu((current) => (current === "markers" ? null : "markers"))}
+      >
+        <TimingMarkersIcon />
+        {openMenu === "markers" ? <ChevronUp size={10} strokeWidth={2} /> : <ChevronDown size={10} strokeWidth={2} />}
+      </PopoverButton>
+      {openMenu === "markers" && !editDisabledReason && (
+        <ToolbarMenu className="markerMenu">
+          <button
+            className="toolbarMenuItem"
+            onClick={() => {
+              setOpenMenu(null);
+              onCommand(MarkerCommands.AddPair);
+            }}
+          >
+            <span>{t("addMarkerPair")}</span>
+            <small>A1 / A2</small>
+          </button>
+          <button
+            className="toolbarMenuItem"
+            onClick={() => {
+              setOpenMenu(null);
+              onCommand(MarkerCommands.AddMarker);
+            }}
+          >
+            <span>{t("addSingleMarker")}</span>
+            <small>T1</small>
+          </button>
+        </ToolbarMenu>
+      )}
+    </WorkbenchToolbar>
   );
 }
 
@@ -195,35 +162,8 @@ function PopoverButton(props: ToolbarButtonProps) {
   return <ToolbarButton {...props} className={`saleaeToggleButton ${props.className ?? ""}`} />;
 }
 
-function ToolbarIconButton({ children, disabled, title, onClick }: ToolbarButtonProps) {
-  return (
-    <button className="saleaeAuxButton" disabled={disabled} title={title} onClick={onClick} type="button">
-      {children}
-    </button>
-  );
-}
-
 function ToolbarMenu({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <div className={`toolbarMenu ${className}`}>{children}</div>;
-}
-
-function StartRecordingIcon() {
-  return (
-    <svg width="16" height="18" viewBox="0 0 16 18" fill="none" aria-hidden="true">
-      <path
-        d="M14.45 8.128a1 1 0 0 1 0 1.744l-12.96 7.29A1 1 0 0 1 0 16.29V1.71A1 1 0 0 1 1.49.838l12.96 7.29z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
-function StopRecordingIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-      <rect width="14" height="14" rx="1" fill="currentColor" />
-    </svg>
-  );
 }
 
 function AnalyzersIcon() {

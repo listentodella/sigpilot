@@ -19,6 +19,12 @@ export function RemoteSettingsPanel() {
     [error, setError] = useState(""),
     [copied, setCopied] = useState("");
   const desktop = isTauriRuntime();
+  const activeSettings = setup?.status.enabled ? setup.status.settings : draft;
+  const activePublicShare = activeSettings?.share_mode === "public_view";
+  const connectHint = activePublicShare
+    ? (activeSettings.can_capture ? "publicCaptureConnectHint" : activeSettings.can_edit ? "publicEditConnectHint" : "publicConnectHint")
+    : "connectHint";
+  const accessCode = setup?.status.access_code;
   useEffect(() => {
     if (!desktop) return;
     let active = true;
@@ -48,7 +54,8 @@ export function RemoteSettingsPanel() {
     setError("");
     setCopied("");
     try {
-      await configureRemote(enabled, draft);
+      const status = await configureRemote(enabled, draft);
+      setDraft(status.settings);
       setSetup(await readRemoteSetup());
     } catch (e) {
       setError(String(e));
@@ -156,6 +163,34 @@ export function RemoteSettingsPanel() {
             </h4>
             <label className="mcpPermission">
               <input
+                type="radio"
+                name="remote-share-mode"
+                value="protected"
+                checked={draft.share_mode === "protected"}
+                disabled={busy}
+                onChange={() => change({ share_mode: "protected" })}
+              />
+              <span>
+                {t("protectedShare")}
+                <small>{t("protectedShareHint")}</small>
+              </span>
+            </label>
+            <label className="mcpPermission">
+              <input
+                type="radio"
+                name="remote-share-mode"
+                value="public_view"
+                checked={draft.share_mode === "public_view"}
+                disabled={busy}
+                onChange={() => change({ share_mode: "public_view", can_edit: false, can_capture: false })}
+              />
+              <span>
+                {t("publicShare")}
+                <small>{t("publicShareHint")}</small>
+              </span>
+            </label>
+            <label className="mcpPermission">
+              <input
                 type="checkbox"
                 checked={draft.can_edit}
                 disabled={busy}
@@ -163,7 +198,7 @@ export function RemoteSettingsPanel() {
               />
               <span>
                 {t("allowEdit")}
-                <small>{t("sharedHint")}</small>
+                <small>{t(draft.share_mode === "public_view" ? "publicEditHint" : "sharedHint")}</small>
               </span>
             </label>
             <label className="mcpPermission">
@@ -171,11 +206,11 @@ export function RemoteSettingsPanel() {
                 type="checkbox"
                 checked={draft.can_capture}
                 disabled={busy}
-                onChange={(e) => change({ can_capture: e.target.checked })}
+                onChange={(event) => change({ can_capture: event.target.checked })}
               />
               <span>
                 {t("allowCapture")}
-                <small>{t("captureHint")}</small>
+                <small>{t(draft.share_mode === "public_view" ? "publicCaptureHint" : "captureHint")}</small>
               </span>
             </label>
             <div className="mcpServiceRow">
@@ -210,7 +245,7 @@ export function RemoteSettingsPanel() {
               <span>3</span>
               {t("connect")}
             </h4>
-            <p className="mcpHint">{t("connectHint")}</p>
+            <p className="mcpHint">{t(connectHint)}</p>
             {setup?.status.enabled && (
               <>
                 <div className="mcpEndpoint">
@@ -228,34 +263,34 @@ export function RemoteSettingsPanel() {
                     )}
                   </button>
                 </div>
-                <label className="mcpFieldLabel">{t("code")}</label>
-                <textarea
-                  className="mcpConfig"
-                  rows={3}
-                  readOnly
-                  value={setup.status.access_code ?? ""}
-                  onFocus={(e) => e.target.select()}
-                />
-                <button
-                  onClick={() =>
-                    void copy(setup.status.access_code ?? "", "code")
-                  }
-                >
-                  <Copy size={13} />
-                  {t(copied === "code" ? "copied" : "copyCode")}
-                </button>
+                {accessCode && (
+                  <>
+                    <label className="mcpFieldLabel">{t("code")}</label>
+                    <textarea
+                      className="mcpConfig"
+                      rows={3}
+                      readOnly
+                      value={accessCode}
+                      onFocus={(e) => e.target.select()}
+                    />
+                    <button onClick={() => void copy(accessCode, "code")}>
+                      <Copy size={13} />
+                      {t(copied === "code" ? "copied" : "copyCode")}
+                    </button>
+                  </>
+                )}
               </>
             )}
-            <p className="mcpHint">{t("authorizationHint")}</p>
+            <p className="mcpHint">{t(activePublicShare ? "publicAuthorizationHint" : "authorizationHint")}</p>
           </section>
           <section className="mcpSetupCard">
-            <h4>{t("clients")}</h4>
+            <h4>{t(activePublicShare ? "publicClients" : "clients")}</h4>
             {!setup?.status.clients.length && (
-              <p className="mcpHint">{t("noClients")}</p>
+              <p className="mcpHint">{t(activePublicShare ? "noPublicClients" : "noClients")}</p>
             )}
             {setup?.status.clients.map((client) => (
               <div className="mcpAuthorizedClient" key={client.id}>
-                <span>{client.name}</span>
+                <span>{activePublicShare ? t("publicClient") : client.name}</span>
                 <button disabled={busy} onClick={() => void revoke(client.id)}>
                   {t("revoke")}
                 </button>

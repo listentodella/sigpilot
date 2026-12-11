@@ -3,6 +3,7 @@ use sigpilot_core::{
     fake::{FakeBackend, FakeDriver},
     transport::CaptureBackend,
     AnalyzerDecodeSettings, CaptureMode, CaptureSettings, DecoderBackendKind, DemoAnalyzerSettings,
+    SparseCaptureData, SparseDigitalChannel,
 };
 use sigpilot_remote::{events::Events, Asset, Assets, CaptureController, CaptureFuture};
 use sigpilot_workbench::WorkbenchService;
@@ -54,6 +55,29 @@ impl Demo {
             ..Default::default()
         })
     }
+    pub fn can_fixture(&self) -> Result<(), String> {
+        self.sparse_fixture("native-can", 840, true, vec![
+            100, 130, 140, 160, 170, 200, 220, 270, 290, 300, 310, 320, 330, 350, 360, 370,
+            380, 390, 400, 410, 430, 440, 450, 460, 470, 490, 500, 520, 530, 540, 550, 560,
+            590, 610, 620, 630,
+        ])
+    }
+
+    pub fn sparse_fixture(
+        &self, id: &str, sample_count: u64, initial_high: bool, transitions: Vec<u64>,
+    ) -> Result<(), String> {
+        let mut metadata = self.workbench.existing_session("demo").map_err(|error| error.to_string())?
+            .graph.metadata().ok_or("Demo capture is empty")?;
+        metadata.sample_count = sample_count;
+        metadata.enabled_channels = vec![0];
+        self.workbench.session(id).map_err(|error| error.to_string())?.graph.replace_sparse_capture(
+            SparseCaptureData {
+                metadata,
+                channels: vec![SparseDigitalChannel { channel: 0, initial_high, transitions }],
+            },
+        ).map_err(|error| error.to_string())
+    }
+
     pub fn record(
         &self,
         id: &str,
@@ -97,7 +121,7 @@ impl Demo {
             .finish_capture(capture)
             .map_err(|e| e.to_string())?;
         self.events
-            .publish(serde_json::json!({"kind":"capture_updated","session_id":id}));
+            .publish(serde_json::json!({"kind":"capture_updated","update":{"session_id":id,"summary":summary}}));
         Ok(summary)
     }
 }
@@ -115,9 +139,13 @@ impl CaptureController for Demo {
         id: String,
         settings: CaptureSettings,
         analyzers: Vec<AnalyzerDecodeSettings>,
+        protocol_trigger: Option<sigpilot_core::protocol_trigger::ProtocolTriggerConfig>,
     ) -> CaptureFuture {
         let demo = self.clone();
         Box::pin(async move {
+            if protocol_trigger.is_some() {
+                return Err("The capture fixture does not implement protocol triggers".into());
+            }
             let cancel = Arc::new(AtomicBool::new(false));
             {
                 let mut active = demo.active.lock().unwrap();

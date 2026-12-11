@@ -20,6 +20,10 @@ interface AnalyzerSettingsDialogProps {
   channelLabels: string[];
   onCancel: () => void;
   onSave: (analyzer: UiAnalyzerInstance) => void;
+  remote?: {
+    reset: () => UiAnalyzerInstance;
+    validate: (analyzer: UiAnalyzerInstance) => string;
+  };
 }
 
 export function AnalyzerSettingsDialog({
@@ -29,14 +33,15 @@ export function AnalyzerSettingsDialog({
   channelLabels,
   onCancel,
   onSave,
+  remote,
 }: AnalyzerSettingsDialogProps) {
   const [draft, setDraft] = useState(analyzer);
   const supported = analyzerSupportsDecoding(draft);
   const runnable = analyzerCanRunDecoder(draft);
   const isSigrokCatalogAnalyzer = Boolean(draft.nativeRunnerStatus || draft.nativeCatalogKind || draft.nativeCatalogChannels);
-  const usesGenericNativeForm = isSigrokCatalogAnalyzer && !hasSpecializedSettingsForm(draft.type);
+  const usesGenericNativeForm = isSigrokCatalogAnalyzer && (draft.nativeCatalogForm || !hasSpecializedSettingsForm(draft.type));
   const channelCount = Math.max(1, channelLabels.length, channelEnabled.length);
-  const validationError = validateAnalyzer(draft);
+  const validationError = validateAnalyzer(draft, Boolean(usesGenericNativeForm)) || remote?.validate(draft);
 
   useEffect(() => setDraft(analyzer), [analyzer]);
 
@@ -49,6 +54,10 @@ export function AnalyzerSettingsDialog({
   }, [onCancel]);
 
   function reset() {
+    if (remote) {
+      setDraft(remote.reset());
+      return;
+    }
     setDraft((current) => {
       const defaults = createAnalyzerInstance(current.type, [], 0, current.decoderBackend);
       const nativeChannels =
@@ -100,7 +109,9 @@ export function AnalyzerSettingsDialog({
       ...draft,
       configurationValid: true,
       channel:
-        draft.type === "I2C"
+        usesGenericNativeForm
+          ? draft.nativePrimaryChannel
+          : draft.type === "I2C"
           ? draft.i2cSdaChannel
           : draft.type === "SPI"
             ? draft.spiMosiChannel ?? draft.spiMisoChannel ?? draft.spiClockChannel ?? 0
@@ -149,7 +160,7 @@ export function AnalyzerSettingsDialog({
         </header>
 
         <div className="analyzerDialogContent">
-          {draft.type === "Async Serial" && (
+          {!usesGenericNativeForm && draft.type === "Async Serial" && (
             <>
               <AnalyzerSettingRow label="Input Channel" required>
                 <ChannelSelect
@@ -230,7 +241,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          {draft.type === "I2C" && (
+          {!usesGenericNativeForm && draft.type === "I2C" && (
             <>
               <AnalyzerSettingRow label="SDA" required>
                 <ChannelSelect
@@ -253,7 +264,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          {draft.type === "SPI" && (
+          {!usesGenericNativeForm && draft.type === "SPI" && (
             <>
               <AnalyzerSettingRow label="MOSI">
                 <ChannelSelect
@@ -336,7 +347,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          {draft.type === "I2S" && (
+          {!usesGenericNativeForm && draft.type === "I2S" && (
             <>
               <AnalyzerSettingRow label="CLOCK channel" required>
                 <ChannelSelect
@@ -493,7 +504,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          {draft.type === "Simple Parallel" && (
+          {!usesGenericNativeForm && draft.type === "Simple Parallel" && (
             <>
               {PARALLEL_DATA_KEYS.map((key, index) => (
                 <AnalyzerSettingRow key={key} label={`D${index}`}>
@@ -548,7 +559,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          {draft.type === "LIN" && (
+          {!usesGenericNativeForm && draft.type === "LIN" && (
             <>
               <AnalyzerSettingRow label="Serial" required>
                 <ChannelSelect
@@ -595,7 +606,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          {(draft.type === "CAN" || draft.type === "CAN-FD") && (
+          {!usesGenericNativeForm && (draft.type === "CAN" || draft.type === "CAN-FD") && (
             <>
               <AnalyzerSettingRow label={draft.type === "CAN" ? "CAN" : "CAN FD"} required>
                 <ChannelSelect
@@ -734,7 +745,7 @@ export function AnalyzerSettingsDialog({
             </>
           )}
 
-          <AnalyzerSettingRow label="Decoder Library">
+          {!remote && <AnalyzerSettingRow label="Decoder Library">
             <select
               value={draft.decoderBackend}
               onChange={(event) =>
@@ -758,7 +769,7 @@ export function AnalyzerSettingsDialog({
                 </option>
               ))}
             </select>
-          </AnalyzerSettingRow>
+          </AnalyzerSettingRow>}
 
           {!supported && <div className="analyzerDialogWarning">Decoder backend unavailable</div>}
           {supported && !runnable && (
@@ -778,7 +789,7 @@ export function AnalyzerSettingsDialog({
               <span>Show in protocol results table</span>
             </label>
           </AnalyzerSettingRow>
-          <AnalyzerSettingRow>
+          {!remote && <AnalyzerSettingRow>
             <label className="analyzerDialogCheckbox">
               <input
                 checked={draft.streamToTerminal}
@@ -787,7 +798,7 @@ export function AnalyzerSettingsDialog({
               />
               <span>Stream to terminal</span>
             </label>
-          </AnalyzerSettingRow>
+          </AnalyzerSettingRow>}
         </div>
 
         <footer className="analyzerDialogFooter">
@@ -1066,13 +1077,13 @@ function ChannelOptionContent({
   );
 }
 
-function validateAnalyzer(analyzer: UiAnalyzerInstance) {
-  if (analyzer.nativeCatalogChannels?.length && !hasSpecializedSettingsForm(analyzer.type)) {
-    const missing = analyzer.nativeCatalogChannels.find(
+function validateAnalyzer(analyzer: UiAnalyzerInstance, usesGenericNativeForm: boolean) {
+  if (usesGenericNativeForm) {
+    const missing = analyzer.nativeCatalogChannels?.find(
       (channel) => channel.required && typeof analyzer.nativeChannels[channel.id] !== "number",
     );
     if (missing) return `Select ${missing.name}.`;
-    const assigned = analyzer.nativeCatalogChannels
+    const assigned = (analyzer.nativeCatalogChannels ?? [])
       .map((channel) => analyzer.nativeChannels[channel.id])
       .filter((channel): channel is number => typeof channel === "number");
     if (new Set(assigned).size !== assigned.length) return "Decoder inputs must use different channels.";
@@ -1081,6 +1092,7 @@ function validateAnalyzer(analyzer: UiAnalyzerInstance) {
       return typeof value === "number" && !Number.isFinite(value);
     });
     if (invalidNumber) return `${invalidNumber.desc || invalidNumber.id} must be a number.`;
+    return "";
   }
   if (analyzer.type === "Async Serial") {
     if (analyzer.baudRate <= 0) return "Bit rate must be greater than zero.";

@@ -21,6 +21,7 @@ import type {
 import type { LogLevel } from "./logger.ts";
 import type { ProtocolTriggerConfig } from "./protocolTrigger.ts";
 import type { WaveformAnnotationShape } from "./waveformAnnotations";
+import { currentRemoteRuntime, saveBrowserFile } from "./remoteRuntime";
 import {
   cancelWebUsbCapture,
   isWebUsbDemoDevice,
@@ -694,6 +695,32 @@ export interface CaptureCallbacks {
 export const isTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+export async function syncLinuxSelectTheme(): Promise<void> {
+  if (!isTauriRuntime() || !navigator.platform.startsWith("Linux")) return;
+  const root = document.documentElement;
+  root.dataset.linuxNativeSelect = "";
+  const styles = getComputedStyle(root);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const swatch = canvas.getContext("2d", { willReadFrequently: true });
+  if (!swatch) return;
+  const color = (variable: string, fallback: string) => {
+    swatch.clearRect(0, 0, 1, 1);
+    swatch.fillStyle = fallback;
+    swatch.fillStyle = styles.getPropertyValue(variable).trim();
+    swatch.fillRect(0, 0, 1, 1);
+    return Array.from(swatch.getImageData(0, 0, 1, 1).data);
+  };
+  await invoke("set_linux_select_theme", {
+    palette: {
+      background: color("--background-20", "#18181b"),
+      border: color("--border-20", "#262629"),
+      text: color("--on-background-10", "rgba(255, 255, 255, 0.92)"),
+      selected: color("--hover-background", "#3a3a3e"),
+    },
+  });
+}
+
 export const isWebUsbRuntime = () => webUsbAvailable();
 export { requestWebUsbDevice };
 
@@ -1167,6 +1194,8 @@ async function callGraphFrameBackend(
   sessionId: string,
   request: GraphFrameRequest,
 ): Promise<GraphFrameResponse> {
+  const remote = currentRemoteRuntime();
+  if (remote) return decodeBinaryGraphFrame(await remote.frame(sessionId, request));
   const payload = await invoke<Uint8Array | ArrayBuffer | number[]>("render_graph_frame", {
     sessionId,
     request,
@@ -1193,6 +1222,8 @@ export async function applyGraphViewIntent(
   sessionId: string,
   intent: ViewIntent,
 ): Promise<SessionView | null> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.view(sessionId, { kind: "gesture", intent });
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) return applyWebUsbViewIntent(sessionId, intent);
   if (!isTauriRuntime()) return previewApplyViewIntent(sessionId, intent);
   return invoke<SessionView>("apply_graph_view_intent", { sessionId, intent });
@@ -1206,6 +1237,8 @@ export async function setGraphViewLimits(
   sessionId: string,
   limits: ViewLimits,
 ): Promise<SessionView | null> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.view(sessionId, { kind: "limits", limits });
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) {
     const summary = webUsbCaptureSummary(sessionId);
     if (!summary) return null;
@@ -1239,6 +1272,8 @@ function withPreviewCapture<T>(sessionId: string, callback: () => T): T {
 }
 
 export function listDevices(): Promise<DeviceInfo[]> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request("/devices");
   if (isWebUsbRuntime()) return listWebUsbDevices();
   if (!isTauriRuntime()) {
     return Promise.resolve([
@@ -1265,6 +1300,8 @@ export function listDevices(): Promise<DeviceInfo[]> {
 }
 
 export function deviceCapabilities(deviceId: string): Promise<HardwareCaptureCapabilities> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request(`/devices/${encodeURIComponent(deviceId)}/capabilities`);
   if (isWebUsbRuntime() && isWebUsbDemoDevice(deviceId)) {
     const preview = previewDeviceCapabilities(deviceId);
     return Promise.resolve({ ...preview, max_analog_channels: 0, analog_sample_rates: [] });
@@ -1277,12 +1314,16 @@ export function deviceCapabilities(deviceId: string): Promise<HardwareCaptureCap
 }
 
 export function sigrokDecoderCatalog(): Promise<SigrokDecoderCatalog> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.catalog("sigrok_native");
   if (isWebUsbRuntime()) return Promise.resolve({ decoders: [], c_decoder_count: 0, python_decoder_count: 0 });
   if (!isTauriRuntime()) return Promise.resolve(PREVIEW_SIGROK_DECODER_CATALOG);
   return callBackend("sigrok_decoder_catalog");
 }
 
 export function saleaeDecoderCatalog(): Promise<SigrokDecoderCatalog> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.catalog("saleae_native");
   if (isWebUsbRuntime()) return Promise.resolve({ decoders: [], c_decoder_count: 0, python_decoder_count: 0 });
   if (!isTauriRuntime()) return Promise.resolve({ decoders: [], c_decoder_count: 0, python_decoder_count: 0 });
   return callBackend("saleae_decoder_catalog");
@@ -1331,6 +1372,8 @@ function previewDeviceCapabilities(deviceId: string): HardwareCaptureCapabilitie
 }
 
 export function prepareDevice(deviceId: string): Promise<void> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request(`/devices/${encodeURIComponent(deviceId)}/configure`, { kind: "prepare" });
   if (isWebUsbRuntime() && isWebUsbDemoDevice(deviceId)) return Promise.resolve();
   if (isWebUsbRuntime()) return prepareWebUsbDevice(deviceId);
   if (!isTauriRuntime()) return Promise.resolve();
@@ -1344,6 +1387,8 @@ export function configurePwm(deviceId: string, settings: PwmSettings): Promise<P
   if (!Number.isFinite(settings.duty_percent) || settings.duty_percent < 0 || settings.duty_percent > 100) {
     return Promise.reject(new Error("PWM0 duty must be between 0 and 100%"));
   }
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request(`/devices/${encodeURIComponent(deviceId)}/configure`, { kind: "pwm", settings });
   if (!isTauriRuntime()) {
     const periodTicks = Math.floor(125_000_000 / settings.frequency_hz);
     const highTicks = Math.floor((periodTicks * settings.duty_percent) / 100);
@@ -1367,6 +1412,8 @@ export function startCapture(
   demoAnalyzers: DemoAnalyzerSettings[] = [],
   protocolTrigger?: ProtocolTriggerConfig,
 ): Promise<CaptureSummary> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.start(sessionId, settings, callbacks, demoAnalyzers, protocolTrigger);
   if (protocolTrigger && !isTauriRuntime()) {
     return Promise.reject(new Error("Protocol triggers require the desktop runtime."));
   }
@@ -1478,7 +1525,9 @@ export function startCapture(
   return callBackend("start_capture", { sessionId, settings, demoAnalyzers, protocolTrigger });
 }
 
-export function cancelCapture(): Promise<void> {
+export function cancelCapture(sessionId?: string): Promise<void> {
+  const remote = currentRemoteRuntime();
+  if (remote) return sessionId ? remote.cancel(sessionId) : Promise.reject(new Error("No capture selected"));
   if (isWebUsbRuntime() && webUsbDemoSessions.has(previewCaptureRun?.sessionId ?? "")) {
     previewCaptureRun?.cancel();
     return Promise.resolve();
@@ -1508,6 +1557,8 @@ export function saveCapture(
   path: string,
   saleaeSession?: SaleaeSessionMetadata,
 ): Promise<void> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.save(sessionId, path, "pxl", saleaeSession);
   if (isWebUsbRuntime() && webUsbDemoSessions.has(sessionId)) {
     saveWebUsbDemoCapture(sessionId);
     return Promise.resolve();
@@ -1550,11 +1601,17 @@ export function exportCapture(
   path: string,
   format: ExportFormat,
 ): Promise<void> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.save(sessionId, path, format.toLowerCase());
   if (!isTauriRuntime()) return Promise.resolve();
   return callBackend("export_capture", { sessionId, path, format });
 }
 
 export function writeTextFile(path: string, contents: string): Promise<void> {
+  if (currentRemoteRuntime()) {
+    saveBrowserFile(new Blob([contents], { type: "text/plain;charset=utf-8" }), path);
+    return Promise.resolve();
+  }
   if (!isTauriRuntime()) {
     console.info(`writeTextFile preview: ${path}`, contents);
     return Promise.resolve();
@@ -1563,6 +1620,8 @@ export function writeTextFile(path: string, contents: string): Promise<void> {
 }
 
 export function trimCapture(sessionId: string, request: TrimCaptureRequest): Promise<CaptureSummary> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.trim(sessionId, request);
   if (!isTauriRuntime()) {
     const current = previewCaptureForSession(sessionId);
     const totalSamples = current.metadata.sample_count;
@@ -1596,7 +1655,7 @@ export function trimCapture(sessionId: string, request: TrimCaptureRequest): Pro
 
 export function getWaveformTile(sessionId: string, request: WaveformRequest): Promise<WaveformTile> {
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) return Promise.resolve(webUsbTile(sessionId, request));
-  if (!isTauriRuntime()) {
+  if (!isTauriRuntime() && !currentRemoteRuntime()) {
     return Promise.resolve(withPreviewCapture(sessionId, () => buildPreviewTile(request)));
   }
   return callGraphFrameBackend(sessionId, {
@@ -1612,6 +1671,8 @@ export function nearestDigitalTransition(
   sessionId: string,
   request: NearestDigitalTransitionRequest,
 ): Promise<NearestDigitalTransition | null> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.captureRequest(sessionId, "nearest-transition", { request: { ...request, sample: String(request.sample) } });
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) return Promise.resolve(webUsbNearestTransition(sessionId, request.channel, request.sample));
   if (isTauriRuntime()) {
     return callBackend("nearest_digital_transition", { sessionId, request });
@@ -1645,6 +1706,8 @@ export function measureDigitalPoint(
   sessionId: string,
   request: DigitalPointMeasurementRequest,
 ): Promise<DigitalPointMeasurement | null> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.captureRequest(sessionId, "measurement", { request: { ...request, sample: String(request.sample) } });
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) return Promise.resolve(webUsbMeasurePoint(sessionId, request.channel, request.sample));
   if (!isTauriRuntime()) {
     return Promise.resolve(withPreviewCapture(sessionId, () => measurePreviewDigitalPoint(request)));
@@ -1656,6 +1719,8 @@ export function measureDigitalRange(
   sessionId: string,
   request: DigitalRangeMeasurementRequest,
 ): Promise<DigitalRangeMeasurementStats> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.captureRequest(sessionId, "measurement/range", { request });
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) return Promise.resolve(webUsbMeasureRange(sessionId, request.channel, request.start_sample, request.end_sample));
   if (!isTauriRuntime()) {
     return Promise.resolve(withPreviewCapture(sessionId, () => measurePreviewDigitalRange(request)));
@@ -1668,6 +1733,8 @@ export function decodeAnalyzerFrames(
   settings: AnalyzerDecodeSettings,
   backend: DecoderBackendKind = "legacy_rust",
 ): Promise<DecodedFrame[]> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.decodedBatch(sessionId, [{ analyzer_id: "remote-analyzer", settings, backend }]).then(([result]) => result.frames);
   if (!isTauriRuntime()) {
     return Promise.resolve(withPreviewCapture(sessionId, () => cachedPreviewAnalyzerFrames(settings)));
   }
@@ -1678,6 +1745,8 @@ export function decodeAnalyzerFrameBatch(
   sessionId: string,
   requests: AnalyzerDecodeBatchRequest[],
 ): Promise<AnalyzerDecodeBatchResult[]> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.decodedBatch(sessionId, requests);
   if (!isTauriRuntime()) {
     return Promise.resolve(
       withPreviewCapture(sessionId, () =>
@@ -1695,6 +1764,8 @@ export function decodeAnalyzerFrameBatchSummary(
   sessionId: string,
   requests: AnalyzerDecodeBatchRequest[],
 ): Promise<AnalyzerDecodeBatchSummaryResult[]> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.decodeSummary(sessionId, requests);
   if (!isTauriRuntime()) {
     return Promise.resolve(
       withPreviewCapture(sessionId, () =>
@@ -1712,6 +1783,10 @@ export function decodeSaleaeAnalyzerBackgroundStep(
   sessionId: string,
   requests: AnalyzerDecodeBatchRequest[],
 ): Promise<AnalyzerDecodeBackgroundProgressResult[]> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.decodeSummary(sessionId, requests).then((items) => items.map((item) => ({
+    ...item, processed_edges: 1, total_edges: 1, progress: 1, complete: true, cancelled: false,
+  })));
   if (!isTauriRuntime()) {
     return Promise.resolve(
       withPreviewCapture(sessionId, () =>
@@ -1737,6 +1812,8 @@ export function decodeAnalyzerFrameSlice(
   sessionId: string,
   request: AnalyzerDecodeFrameSliceRequest,
 ): Promise<AnalyzerDecodeFrameSliceResult> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.slice(sessionId, request);
   if (!isTauriRuntime()) {
     return Promise.resolve(
       withPreviewCapture(sessionId, () => {
@@ -1760,6 +1837,8 @@ export function decodeAnalyzerFrameTableWindow(
   end: number,
 ): Promise<AnalyzerFrameTableWindow> {
   end = Math.min(end, start + ANALYZER_TABLE_PAGE_SIZE);
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.table(sessionId, requests, "", start, end);
   if (!isTauriRuntime()) {
     return Promise.resolve(
       withPreviewCapture(sessionId, () =>
@@ -1778,6 +1857,8 @@ export function decodeAnalyzerFrameTableSearchWindow(
   end: number,
 ): Promise<AnalyzerFrameTableWindow> {
   end = Math.min(end, start + ANALYZER_TABLE_PAGE_SIZE);
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.table(sessionId, requests, query, start, end);
   if (!isTauriRuntime()) {
     return Promise.resolve(
       withPreviewCapture(sessionId, () =>
@@ -1959,6 +2040,7 @@ export function renderGraphFrame(
   sessionId: string,
   request: GraphFrameRequest,
 ): Promise<GraphFrameResponse> {
+  if (currentRemoteRuntime()) return callGraphFrameBackend(sessionId, request);
   if (isWebUsbRuntime() && !webUsbDemoSessions.has(sessionId)) {
     const summary = webUsbCaptureSummary(sessionId);
     if (!summary) return Promise.reject(new Error("此会话没有 WebUSB 采集数据。"));
@@ -2335,6 +2417,8 @@ function framesForAnalyzerTrack(frames: DecodedFrame[], track: AnalyzerTrackRequ
 }
 
 export function releaseGraphSession(sessionId: string): Promise<void> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.release(sessionId);
   webUsbDemoSessions.delete(sessionId);
   if (isWebUsbRuntime() && !previewCaptures.has(sessionId)) {
     releaseWebUsbCapture(sessionId);

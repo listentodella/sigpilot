@@ -1,17 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import {
-  decodeBinaryGraphFrame,
-  type CaptureMetadata,
-  type DeviceInfo,
-  type GraphFrameRequest,
-  type HardwareCaptureCapabilities,
-} from "./api";
+import type { CaptureMetadata, CaptureSummary, DeviceInfo, HardwareCaptureCapabilities } from "./api";
 import type { CaptureRef, WorkbenchSnapshot } from "./workbench";
+
+export type RemoteShareMode = "protected" | "public_view";
 
 export interface RemoteSettings {
   port: number;
   listen_on_lan: boolean;
   public_url: string;
+  share_mode: RemoteShareMode;
   can_edit: boolean;
   can_capture: boolean;
 }
@@ -21,9 +18,12 @@ export interface RemoteClient {
 }
 export interface RemoteConnection {
   client: RemoteClient;
+  share_mode: RemoteShareMode;
   can_edit: boolean;
   can_capture: boolean;
 }
+export type RemoteConnectionProbe = RemoteConnection | { client: null; share_mode: "public_view" };
+
 export interface RemoteStatus {
   enabled: boolean;
   settings: RemoteSettings;
@@ -36,7 +36,9 @@ export interface RemoteSetup {
 }
 export interface RemoteSession {
   id: string;
+  capture: CaptureRef;
   metadata: CaptureMetadata;
+  bytes: number;
   finalized: boolean;
   owned: boolean;
 }
@@ -45,6 +47,7 @@ export interface RemoteJob {
   session_id: string;
   state: string;
   error: string | null;
+  summary: CaptureSummary | null;
   owned: boolean;
 }
 export interface RemoteSessions {
@@ -108,22 +111,6 @@ export const sessionPath = (id: string, suffix: string) =>
   `/sessions/${encodeURIComponent(id)}/${suffix}`;
 export const readRemoteSnapshot = (id: string, signal?: AbortSignal) =>
   remoteJson<WorkbenchSnapshot>(sessionPath(id, "snapshot"), undefined, signal);
-export async function remoteFrame(
-  id: string,
-  capture: CaptureRef,
-  request: GraphFrameRequest,
-  signal: AbortSignal,
-) {
-  return decodeBinaryGraphFrame(
-    await (
-      await remoteRequest(
-        sessionPath(id, "frame"),
-        { capture, request },
-        signal,
-      )
-    ).arrayBuffer(),
-  );
-}
 // randomUUID requires a secure context; LAN HTTP still provides getRandomValues.
 export function remoteId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>

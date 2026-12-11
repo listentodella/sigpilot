@@ -10,6 +10,7 @@ pub mod hardware_trigger;
 pub mod jobs;
 pub mod layout;
 pub mod models;
+pub mod presentation;
 mod process;
 pub mod protocol;
 mod report_export;
@@ -59,6 +60,8 @@ pub enum WorkbenchError {
     ResultVersionConflict(u64),
     #[error("analyzer configuration revision changed; latest revision is {0}")]
     ConfigVersionConflict(u64),
+    #[error("capture presentation revision changed; latest revision is {0}")]
+    PresentationVersionConflict(u64),
     #[error("session does not exist")]
     SessionNotFound,
     #[error("job or retained result does not exist for this caller")]
@@ -165,6 +168,7 @@ struct Document {
     derivation: Option<serde_json::Value>,
     derived_replay: Option<(String, String, String)>,
     channel_layout: layout::LayoutState,
+    presentation: Option<presentation::PresentationStatus>,
 }
 
 pub struct WorkbenchSession {
@@ -461,6 +465,10 @@ impl WorkbenchService {
     }
 
     pub fn gui_snapshot(&self, id: &str) -> Result<WorkbenchSnapshot> {
+        self.gui_snapshot_for(id, "desktop-user")
+    }
+
+    pub fn gui_snapshot_for(&self, id: &str, actor: &str) -> Result<WorkbenchSnapshot> {
         let session = self.existing_session(id)?;
         let snapshot = session.graph.capture_snapshot()?;
         let lease = session
@@ -470,7 +478,7 @@ impl WorkbenchService {
         let mut document = session.document.lock();
         synchronize(&mut document, snapshot.capture_generation);
         Ok(WorkbenchSnapshot {
-            undo_batch_id: undo::available(&document, "desktop-user"),
+            undo_batch_id: undo::available(&document, actor),
             context: CaptureContext {
                 capture: self.reference(id, snapshot),
                 finalized: snapshot.finalized,
@@ -496,6 +504,7 @@ impl WorkbenchService {
                 .map(|a| a.annotation.clone())
                 .collect(),
             analyzers: document.analyzers.clone(),
+            presentation: document.presentation.clone(),
         })
     }
 
@@ -505,9 +514,22 @@ impl WorkbenchService {
         start: u64,
         end: u64,
     ) -> Result<(sigpilot_core::CaptureMetadata, usize)> {
+        self.trim_capture_at(id, start, end, None)
+    }
+
+    pub fn trim_capture_at(
+        &self,
+        id: &str,
+        start: u64,
+        end: u64,
+        expected: Option<&CaptureRef>,
+    ) -> Result<(sigpilot_core::CaptureMetadata, usize)> {
         let session = self.existing_session(id)?;
         let _operation = session.operation.lock();
         let snapshot = self.gui_snapshot(id)?;
+        if expected.is_some_and(|reference| reference != &snapshot.context.capture) {
+            return Err(WorkbenchError::CaptureVersionConflict);
+        }
         let (archived_reports, archived_results) = {
             let lease = self.lease(&session, &snapshot.context.capture)?;
             let document = session.document.lock();
@@ -1095,6 +1117,7 @@ fn synchronize(document: &mut Document, generation: u64) {
         document.derivation = None;
         document.derived_replay = None;
         document.channel_layout = Default::default();
+        document.presentation = None;
     }
 }
 

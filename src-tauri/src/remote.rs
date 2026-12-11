@@ -18,11 +18,30 @@ impl CaptureController for DesktopController {
             .capabilities(id)
             .map_err(|e| e.to_string())
     }
+    fn prepare(&self, id: String) -> CaptureFuture {
+        let app = self.0.clone();
+        Box::pin(async move {
+            let state = app.state::<AppState>();
+            if state.active_capture.lock().is_some() {
+                return Err("Cannot prepare a device while capture is active".into());
+            }
+            crate::prepare_device(app.clone(), state, id).await?;
+            Ok(serde_json::Value::Null)
+        })
+    }
+    fn pwm(&self, id: String, settings: sigpilot_core::PwmSettings) -> CaptureFuture {
+        let app = self.0.clone();
+        Box::pin(async move {
+            let configuration = crate::configure_pwm(app.clone(), app.state::<AppState>(), id, settings).await?;
+            serde_json::to_value(configuration).map_err(|error| error.to_string())
+        })
+    }
     fn start(
         &self,
         id: String,
         settings: sigpilot_core::CaptureSettings,
         analyzers: Vec<sigpilot_core::AnalyzerDecodeSettings>,
+        protocol_trigger: Option<sigpilot_core::protocol_trigger::ProtocolTriggerConfig>,
     ) -> CaptureFuture {
         let app = self.0.clone();
         Box::pin(async move {
@@ -39,7 +58,7 @@ impl CaptureController for DesktopController {
                 id,
                 settings,
                 Some(demo),
-                None,
+                protocol_trigger,
             )
             .await?;
             serde_json::to_value(summary).map_err(|e| e.to_string())

@@ -10,9 +10,11 @@ use sigpilot_analysis::{
     ExactU64, SampleRange,
 };
 use sigpilot_core::{
-    AnalyzerDecodeSettings, I2cDecodeSettings, SaleaeNativeDecoder, SparseCaptureData,
-    SparseDigitalChannel, SpiDecodeSettings, UartDecodeSettings, UartParity, UartStopBits,
+    AnalyzerDecodeSettings, DecoderBackendKind, I2cDecodeSettings, SaleaeNativeDecoder,
+    SigrokNativeDecoder, SparseCaptureData, SparseDigitalChannel, SpiDecodeSettings,
+    UartDecodeSettings, UartParity, UartStopBits,
 };
+use sigpilot_graph::PreparedAnalyzerFrames;
 use std::{
     collections::VecDeque,
     sync::{
@@ -24,6 +26,7 @@ use std::{
 
 const MAX_INPUT_EDGES: usize = 65_536;
 const MAX_CURSORS: usize = 128;
+const MAX_VIEWER_NATIVE_SAMPLES: u64 = 100_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "protocol", content = "settings", deny_unknown_fields)]
@@ -469,6 +472,62 @@ impl WorkbenchService {
             metadata,
             channels: result,
         })
+    }
+
+    pub fn decode_viewer_frames(
+        &self,
+        capture: &CaptureRef,
+        settings: &AnalyzerDecodeSettings,
+        backend: DecoderBackendKind,
+        channels: &[u8],
+    ) -> Result<PreparedAnalyzerFrames> {
+        let session = self.existing_session(&capture.session_id)?;
+        let lease = self.lease(&session, capture)?;
+        let sample_count = lease.snapshot().metadata.sample_count;
+        let native = matches!(backend, DecoderBackendKind::SaleaeNative | DecoderBackendKind::SigrokNative);
+        if matches!(settings, AnalyzerDecodeSettings::Hla(_)) || sample_count > ((1u64 << 53) - 1) {
+            return Err(WorkbenchError::InvalidRequest("unsupported viewer decode".into()));
+        }
+        if native && sample_count > MAX_VIEWER_NATIVE_SAMPLES {
+            return Err(WorkbenchError::ResourceLimit("native viewer decode exceeds 100 million samples"));
+        }
+        drop(lease);
+        if sample_count == 0 {
+            return Ok(PreparedAnalyzerFrames::new(Vec::new()));
+        }
+        let cancel = AtomicBool::new(false);
+        let input = self.decode_input(
+            capture,
+            SampleRange { start_sample: 0.into(), end_sample: sample_count.into() },
+            channels,
+            &cancel,
+        )?;
+        let decoder_error = |_| WorkbenchError::DecoderUnavailable("host decoder unavailable".into());
+        let output = match backend {
+            DecoderBackendKind::Auto | DecoderBackendKind::LegacyRust => {
+                return PreparedAnalyzerFrames::decode_indexed(&input, settings)
+                    .map_err(|_| WorkbenchError::InvalidRequest("unsupported decoder settings".into()));
+            }
+            DecoderBackendKind::SaleaeNative => {
+                let decoder = SaleaeNativeDecoder::from_env_cached().map_err(decoder_error)?;
+                let payload = decoder.isolated_job_request(&input, settings).map_err(decoder_error)?;
+                let (path, root) = decoder.isolated_job_paths();
+                process::run(path, root, payload, &cancel)
+            }
+            DecoderBackendKind::SigrokNative => {
+                let decoder = SigrokNativeDecoder::from_env_cached().map_err(decoder_error)?;
+                let payload = decoder.isolated_job_request(&input, settings).map_err(decoder_error)?;
+                let (path, root) = decoder.isolated_job_paths();
+                process::run_decoder(path, "--decoder-root", root, payload, &cancel)
+            }
+        }
+        .map_err(|error| match error.code.as_str() {
+            "RESOURCE_LIMIT" | "TIMEOUT" => WorkbenchError::ResourceLimit("host decoder exceeded its budget"),
+            _ => WorkbenchError::DecoderUnavailable("host decoder failed".into()),
+        })?;
+        let decoded: sigpilot_core::DecoderOutput =
+            serde_json::from_slice(&output).map_err(|_| WorkbenchError::DecoderUnavailable("invalid host decoder output".into()))?;
+        Ok(PreparedAnalyzerFrames::new(decoded.into_decoded_frames()))
     }
 
     pub fn query_decode_frames(

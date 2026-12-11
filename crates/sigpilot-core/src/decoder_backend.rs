@@ -2498,6 +2498,15 @@ impl SaleaeNativeDecoder {
         })
     }
 
+    pub fn runnable_decoder_catalog(&self) -> Result<Vec<SigrokDecoderCatalogItem>> {
+        let probe = self.probe_with_catalog(true)?;
+        Ok(if probe.available && probe.abi_match {
+            probe.decoder_catalog
+        } else {
+            Vec::new()
+        })
+    }
+
     pub fn warm_persistent_pool(&self) {
         let _ = self.persistent_pool();
     }
@@ -3509,6 +3518,30 @@ impl SigrokNativeDecoder {
             .get_or_init(|| Self::from_env().map_err(|error| error.to_string()))
             .clone()
             .map_err(CoreError::Decode)
+    }
+
+    pub fn isolated_c_decoder_catalog(&self) -> Result<Vec<SigrokDecoderCatalogItem>> {
+        let c_only = Self::new(&self.sidecar_path, &self.decoder_root);
+        let probe = c_only.probe_with_catalog(true)?;
+        Ok(if probe.available && probe.api_version == 4 {
+            probe.decoder_catalog
+        } else {
+            Vec::new()
+        })
+    }
+
+    pub fn cached_decoder_catalog(&self) -> Option<Vec<SigrokDecoderCatalogItem>> {
+        let key = (self.sidecar_path.clone(), self.decoder_root.clone(), self.python_decoder_root.clone(), true);
+        SIGROK_PROBE_CACHE.get()?.lock().ok()?.get(&key).map(|probe| probe.decoder_catalog.clone())
+    }
+
+    pub fn isolated_job_paths(&self) -> (&Path, &Path) {
+        (&self.sidecar_path, &self.decoder_root)
+    }
+
+    pub fn isolated_job_request(&self, capture: &SparseCaptureData, settings: &AnalyzerDecodeSettings) -> Result<Vec<u8>> {
+        let request = build_sparse_native_sidecar_request(capture, settings, false)?;
+        serde_json::to_vec(&request).map_err(|e| CoreError::Decode(e.to_string()))
     }
 
     fn probe(&self) -> Result<SigrokSidecarProbe> {

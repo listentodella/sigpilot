@@ -7,6 +7,7 @@
   "disabledCursors": "Cursors are available for Logic Pro / MSO sessions",
   "disabledNoSession": "Create or open a session first",
   "disabledRecordingSettings": "Recording Settings is available for Logic Pro / MSO sessions",
+  "disabledRemoteHostOnly": "Available only on the host desktop",
   "extensions": "Extensions",
   "measurements": "Measurements",
   "notes": "Notes",

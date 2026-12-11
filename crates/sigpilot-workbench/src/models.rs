@@ -137,11 +137,16 @@ pub struct WorkbenchSnapshot {
     pub annotations: Vec<WorkbenchAnnotation>,
     pub undo_batch_id: Option<String>,
     pub analyzers: Vec<crate::analyzers::AnalyzerInstance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::presentation::PresentationStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkbenchEvent {
+    PresentationChanged {
+        capture: CaptureRef,
+    },
     ResultsChanged {
         capture: CaptureRef,
         result_revision: ExactU64,

@@ -23,6 +23,7 @@ export function AdvancedOptionsPanel({
   onReset,
   onSaveLogs,
   preferences,
+  showHostLogging,
 }: AdvancedOptionsSource & { onReset: () => void }) {
   const { t } = useTranslation("advanced");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -35,6 +36,7 @@ export function AdvancedOptionsPanel({
     onCopyLogs,
     onSaveLogs,
     preferences,
+    showHostLogging,
   });
 
   return (

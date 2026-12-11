@@ -3495,6 +3495,7 @@ dependencies = [
  "sigpilot-core",
  "sigpilot-file",
  "sigpilot-graph",
+ "sigpilot-waveform",
  "sigpilot-workbench",
  "tokio",
  "uuid",

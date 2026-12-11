@@ -3,7 +3,6 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
-  Activity,
   Check,
   ChevronDown,
   ChevronRight,
@@ -19,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Languages,
+  LogOut,
   Save,
   Search,
   Settings2,
@@ -87,13 +87,22 @@ import { analyzerMetadataList, analyzersFromWorkbench, commitWorkbenchAnalyzers,
 import { CaptureNotesPanel } from "./components/CaptureNotesPanel";
 import { AnalyzerBubblesOverlay } from "./components/AnalyzerBubblesOverlay";
 import { AnalyzerSettingsDialog } from "./components/AnalyzerSettingsDialog";
+import {
+  AnalyzerResultHeader,
+  AnalyzerResultRow,
+  analyzerResultTableLayout,
+  formatAnalyzerChannelValue,
+  formatAnalyzerTableRoleValue,
+} from "./components/AnalyzerResultTable";
 import { AnalyzerFrameDetail } from "./components/AnalyzerFrameDetail";
 import { HlaSettingsDialog } from "./components/HlaSettingsDialog";
 import { reconcileHlaAnalyzers } from "./lib/analyzers";
 import { cancelHlaDecodes } from "./lib/api";
 import { DeviceStartScreen } from "./components/DeviceStartScreen";
+import { CaptureSaveDialog } from "./components/CaptureSaveDialog";
 import { ExtensionsPanel } from "./components/ExtensionsPanel";
 import { LogicToolbar } from "./components/LogicToolbar";
+import { DigitalChannelLabel, SaleaeSidebarIcon, WorkbenchRailButton, WorkbenchWindowBar } from "./components/WorkbenchChrome";
 import { ThemeSettings } from "./components/ThemeSettings";
 import { PreferencesDialog } from "./components/PreferencesDialog";
 import type { ThemePreview } from "./components/CustomThemeEditor";
@@ -196,7 +205,6 @@ import {
   decodeAnalyzerFrameTableSearchWindow,
   decodeAnalyzerFrameTableWindow,
   decodeAnalyzerFrames,
-  DecodedChannelValue,
   DecodedFrame,
   DecoderBackendKind,
   deviceCapabilities,
@@ -233,13 +241,17 @@ import {
   sigrokDecoderCatalog,
   SigrokDecoderCatalogItem,
   startCapture,
+  syncLinuxSelectTheme,
   trimCapture,
   ViewIntent,
   writeTextFile,
   WaveformAnnotation,
   WaveformTile,
 } from "./lib/api";
-import { formatBytes, formatRate, formatSamples } from "./lib/format";
+import { formatBytes, formatRate, formatSamples, formatSeconds, trimNumber } from "./lib/format";
+import { remoteId } from "./lib/remote";
+import { copyBrowserText, currentRemoteRuntime, hasWorkbenchRuntime, pickBrowserCapture, saveBrowserFile, type RemoteRuntime } from "./lib/remoteRuntime";
+import { applyCapturePresentation, capturePresentation, presentationKey, writeCapturePresentation } from "./lib/presentation";
 import { ProtocolTriggerPanel } from "./components/ProtocolTriggerPanel";
 import { mcpCaptureAnalyzers, type McpCaptureStartedEvent, type McpCaptureFinishedEvent } from "./lib/mcpCapture";
 import {
@@ -404,7 +416,7 @@ function nextWaveformAnnotationId() {
   return `annotation-${Date.now().toString(36)}-${waveformAnnotationSequence}`;
 }
 
-interface UiSession {
+export interface UiSession {
   id: string;
   name: string;
   readOnly: boolean;
@@ -690,9 +702,10 @@ function defaultSettings(deviceId: string): CaptureSettings {
 }
 
 function defaultBufferSizeMb(deviceId: string) {
-  return deviceId === DEFAULT_DEVICE_ID || deviceId.toLowerCase().includes("demo")
+  const bytes = deviceId === DEFAULT_DEVICE_ID || deviceId.toLowerCase().includes("demo")
     ? DEFAULT_DEMO_BUFFER_SIZE_MB
     : DEFAULT_BUFFER_SIZE_MB;
+  return currentRemoteRuntime() ? Math.min(bytes, 64) : bytes;
 }
 
 function backendCaptureMode(mode: UiRecordingMode): CaptureSettings["mode"] {
@@ -708,7 +721,7 @@ function captureTriggerKind(edge: UiTriggerEdge): CaptureTriggerKind {
   return "Rising";
 }
 
-function settingsFromDeviceSettings(session: UiSession, deviceId: string): CaptureSettings {
+export function settingsFromDeviceSettings(session: UiSession, deviceId: string): CaptureSettings {
   const deviceSettings = session.deviceSettings;
   // The browser physical adapter only supports a finite DDR window today. Use
   // a finite preview capture for the browser demo as well, rather than making
@@ -848,7 +861,7 @@ function selectedHardwareChannelMode(
   );
 }
 
-function clampCaptureSettingsToCapabilities(
+export function clampCaptureSettingsToCapabilities(
   settings: CaptureSettings,
   capabilities: HardwareCaptureCapabilities | null | undefined,
 ): CaptureSettings {
@@ -1315,7 +1328,7 @@ function defaultDeviceSettings(
   };
 }
 
-function defaultCursorState(sampleCount = 100_000, channelCount = 8): UiCursorState {
+export function defaultCursorState(sampleCount = 100_000, channelCount = 8): UiCursorState {
   return {
     visible: false,
     x1Sample: Math.max(0, Math.round(sampleCount * 0.25)),
@@ -1386,7 +1399,7 @@ function createTimingMarker(
   };
 }
 
-function createTimingMarkerPlacement(
+export function createTimingMarkerPlacement(
   session: UiSession,
   type: TimingMarkerKind,
   sample?: number,
@@ -1410,7 +1423,7 @@ function clampSamplePoint(sample: number, totalSamples: number) {
   return Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(sample)));
 }
 
-function makeSession(id: string, name: string, deviceId: string, source?: UiSession): UiSession {
+export function makeSession(id: string, name: string, deviceId: string, source?: UiSession): UiSession {
   const settings = source ? { ...source.settings, device_id: deviceId } : defaultSettings(deviceId);
   const preserveSourceAnalogChannels = source?.selectedDevice === deviceId;
   return {
@@ -1541,11 +1554,14 @@ function isMsoSession(session: UiSession | null | undefined) {
   return source.includes("mso") || source.includes("logic pro");
 }
 
-function getSidebarPanelAllowed(
+export function getSidebarPanelAllowed(
   panel: SidebarPanel,
   session: UiSession | null | undefined,
-  options: { showAdvanced?: boolean } = {},
+  options: { showAdvanced?: boolean; remote?: boolean } = {},
 ): SidebarPanelAllowed {
+  if (options.remote && ["extensions", "mcp", "remote"].includes(panel)) {
+    return { isSelectable: false, isVisible: true, disabledReasonKey: "disabledRemoteHostOnly" };
+  }
   if (isWebUsbRuntime() && ["extensions", "mcp", "remote", "advanced"].includes(panel)) {
     return { isSelectable: false, isVisible: false };
   }
@@ -1590,7 +1606,11 @@ function getSidebarPanelAllowed(
   };
 }
 
-export default function App() {
+export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
+  remote?: RemoteRuntime;
+  remoteOnline?: boolean;
+  onRemoteLogout?: () => void;
+} = {}) {
   const { t } = useTranslation();
   const { t: panelsT } = useTranslation("panels");
   const { t: statusT } = useTranslation("status");
@@ -1617,6 +1637,7 @@ export default function App() {
   const [themePreview, setThemePreview] = useState<ThemePreview | null>(null);
   const [preferences, setPreferences] = useState(loadUiPreferences);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [saveSessionId, setSaveSessionId] = useState<string | null>(null);
   const [themeRevision, setThemeRevision] = useState(0);
   const [analyzerInEdit, setAnalyzerInEdit] = useState<AnalyzerEditState | null>(null);
   const [graphViewportHeight, setGraphViewportHeight] = useState(0);
@@ -1640,6 +1661,7 @@ export default function App() {
   const activeSessionIdRef = useRef<string | null>(null);
   const captureSessionRef = useRef<string | null>(null);
   const mcpCaptureSessionsRef = useRef(new Set<string>());
+  const dismissedRemoteSessions = useRef(new Set<string>());
   const pendingCaptureUiRef = useRef(new Map<string, PendingCaptureUiUpdate>());
   const captureUiFrameRef = useRef<number | null>(null);
   const sidebarShortcutRef = useRef<{ prefix: "m" | "n" | null; timeout: number | null }>({
@@ -1772,6 +1794,13 @@ export default function App() {
     () => sessions.find((session) => session.id === activeSessionId) ?? null,
     [activeSessionId, sessions],
   );
+  const editDisabledReason = remote && (!remoteOnline ? i18n.t("remote:offline")
+    : !remote.connection.can_edit ? i18n.t("remote:editPermissionMissing") : undefined);
+  const captureDisabledReason = remote && (!remoteOnline ? i18n.t("remote:offline")
+    : !remote.connection.can_capture ? i18n.t("remote:capturePermissionMissing")
+    : activeSession?.readOnly ? i18n.t("remote:captureLocked") : undefined);
+  const trimDisabledReason = remote && (editDisabledReason || (activeSession && !remote.owns(activeSession.id)
+    ? i18n.t("remote:trimLocked") : undefined));
 
   useEffect(() => {
     const scroller = graphScrollerRef.current;
@@ -1891,6 +1920,7 @@ export default function App() {
     const profiles = themePreview?.channelOverrides ?? themeLibrary.channelOverrides;
     setActiveUiTheme(theme, profiles[themeChannelContext?.profileId ?? ""] ?? {});
     applyUiTheme(theme);
+    void syncLinuxSelectTheme().catch((error) => console.warn("Could not apply Linux select theme", error));
     setThemeRevision((revision) => revision + 1);
   }, [preferences.themeId, themePreview, themeLibrary, themeChannelContext?.profileId]);
 
@@ -1928,6 +1958,8 @@ export default function App() {
             .join(" - ") || null,
           name: sigrokCatalogDisplayName(item),
           runnerStatus: item.runner_status,
+          disabledReason: item.runner_status === "remote_unavailable"
+            ? i18n.t(item.kind === "python" ? "remote:decoderPythonHostOnly" : "remote:decoderUnavailable") : undefined,
           source: item.kind === "python" ? "Sigrok Python Decoders" : "Sigrok C Decoders",
         })),
       ...(saleaeCatalog?.decoders ?? [])
@@ -1952,7 +1984,7 @@ export default function App() {
       seen.add(key);
       return true;
     });
-  }, [extensions, saleaeCatalog, sigrokCatalog]);
+  }, [extensions, saleaeCatalog, sigrokCatalog, t]);
 
   const updateSession = useCallback((sessionId: string, updater: (session: UiSession) => UiSession) => {
     setSessions((current) => {
@@ -1998,14 +2030,14 @@ export default function App() {
 
   const workbenchRefreshSequence = useRef(new Map<string, number>());
   const refreshWorkbench = useCallback(async (sessionId: string) => {
-    if (!isTauriRuntime()) return;
+    if (!hasWorkbenchRuntime()) return;
     const sequence = (workbenchRefreshSequence.current.get(sessionId) ?? 0) + 1;
     workbenchRefreshSequence.current.set(sessionId, sequence);
     try {
       let snapshot = await readWorkbenchSnapshot(sessionId);
       if (workbenchRefreshSequence.current.get(sessionId) !== sequence) return;
       const live = sessionsRef.current.find((session) => session.id === sessionId);
-      if (!snapshot.context.analyzers_initialized && live?.analyzers.length) {
+      if (!snapshot.context.analyzers_initialized && live?.analyzers.length && (!remote || remote.connection.can_edit)) {
         await replaceWorkbenchAnalyzers(snapshot, analyzerMetadataList(live.analyzers));
         snapshot = await readWorkbenchSnapshot(sessionId);
         if (workbenchRefreshSequence.current.get(sessionId) !== sequence) return;
@@ -2015,20 +2047,62 @@ export default function App() {
         const previous = session.workbenchSnapshot;
         if (previous && sameCapture(previous.context, snapshot.context) && BigInt(previous.context.annotation_revision) > BigInt(snapshot.context.annotation_revision)) return session;
         if (previous && sameCapture(previous.context, snapshot.context) && BigInt(previous.context.config_revision ?? "0") > BigInt(snapshot.context.config_revision ?? "0")) return session;
-        return { ...session, workbenchSnapshot: snapshot, analyzers: analyzersFromWorkbench(snapshot, session.analyzers), waveformAnnotations: annotations, timingMarkers: timingMarkersFromWorkbench(snapshot.annotations, session.timingMarkers) };
+        const oldPresentation = previous && sameCapture(previous.context, snapshot.context) ? previous.presentation : undefined;
+        const presentation = oldPresentation && BigInt(oldPresentation.revision) > BigInt(snapshot.presentation?.revision ?? "0")
+          ? oldPresentation : snapshot.presentation;
+        const projected = presentation ? applyCapturePresentation(session, snapshot.context, presentation) : session;
+        return { ...projected, workbenchSnapshot: { ...snapshot, presentation }, analyzers: analyzersFromWorkbench(snapshot, session.analyzers), waveformAnnotations: annotations, timingMarkers: timingMarkersFromWorkbench(snapshot.annotations, session.timingMarkers) };
       });
     } catch (error) {
       updateSession(sessionId, (session) => ({ ...session, message: String(error) }));
     }
-  }, [updateSession]);
+  }, [remote, updateSession]);
+
+  const pendingPresentationEdits = useRef(new Set<string>());
+  const failedPresentationEdits = useRef(new Map<string, string>());
+  useEffect(() => { failedPresentationEdits.current.clear(); }, [remote, remoteOnline]);
+  useEffect(() => {
+    if (!hasWorkbenchRuntime() || (remote && (!remote.connection.can_edit || !remoteOnline))) return;
+    const timer = window.setTimeout(() => {
+      for (const session of sessionsRef.current) {
+        const snapshot = session.workbenchSnapshot;
+        if (!snapshot?.context.finalized || !session.summary || session.busy || (remote && !snapshot.presentation && !remote.owns(session.id))) continue;
+        if (pendingPresentationEdits.current.has(session.id)) continue;
+        const value = capturePresentation(session);
+        const key = presentationKey(value);
+        if (snapshot.presentation && key === presentationKey(snapshot.presentation.value)) continue;
+        const attempt = `${snapshot.context.capture_id}:${snapshot.context.data_revision}:${snapshot.presentation?.revision ?? "0"}:${key}`;
+        if (failedPresentationEdits.current.get(session.id) === attempt) continue;
+        pendingPresentationEdits.current.add(session.id);
+        void writeCapturePresentation(snapshot, value).then((presentation) => {
+          failedPresentationEdits.current.delete(session.id);
+          updateSession(session.id, (live) => {
+            const current = live.workbenchSnapshot;
+            if (!current || !sameCapture(current.context, snapshot.context)
+              || BigInt(current.presentation?.revision ?? "0") > BigInt(presentation.revision)) return live;
+            return { ...applyCapturePresentation(live, current.context, presentation, value), workbenchSnapshot: { ...current, presentation } };
+          });
+        }).catch((error) => {
+          failedPresentationEdits.current.set(session.id, attempt);
+          void refreshWorkbench(session.id);
+          updateSession(session.id, (live) => ({ ...live, message: String(error) }));
+        }).finally(() => pendingPresentationEdits.current.delete(session.id));
+      }
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [sessions, remote, remoteOnline, refreshWorkbench, updateSession]);
 
   const pendingAnalyzerEdits = useRef(new Set<string>());
   async function changeSharedAnalyzerSettings(sessionId: string, updater: (session: UiSession) => UiSession, expected?: WorkbenchSnapshot | null) {
     const live = sessionsRef.current.find((session) => session.id === sessionId);
     if (!live) return false;
+    if (editDisabledReason) {
+      updateSession(sessionId, (session) => ({ ...session, message: editDisabledReason }));
+      return false;
+    }
     const proposed = updater(live);
     const reconciled = { ...proposed, analyzers: reconcileHlaAnalyzers(live.analyzers, proposed.analyzers) };
-    if (!isTauriRuntime() || !live.summary || live.busy) {
+    if (!hasWorkbenchRuntime() || !live.summary || live.busy) {
       updateSession(sessionId, () => reconciled);
       return true;
     }
@@ -2091,7 +2165,7 @@ export default function App() {
 
   const workbenchCaptureSignature = sessions.map((s) => `${s.id}:${s.summary?.metadata.captured_at ?? ""}:${s.summary?.metadata.sample_count ?? 0}:${s.busy}`).join("|");
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!hasWorkbenchRuntime()) return;
     for (const session of sessionsRef.current) {
       if (session.summary && !session.busy) void refreshWorkbench(session.id);
     }
@@ -2104,7 +2178,7 @@ export default function App() {
         if (event.kind === "annotations_changed") receiveWorkbenchResult(event.result);
         if (event.kind === "reports_changed") void refreshWorkbench(event.capture.session_id);
         if (event.kind === "results_changed") void refreshWorkbench(event.capture.session_id);
-        if (event.kind === "analyzers_changed") void refreshWorkbench(event.capture.session_id);
+        if (event.kind === "analyzers_changed" || event.kind === "presentation_changed") void refreshWorkbench(event.capture.session_id);
         if (event.kind === "channel_layout_requested") void syncChannelLayout(event.capture);
         if (event.kind === "focus_requested") {
           const session = sessionsRef.current.find((s) => s.id === event.capture.session_id);
@@ -2175,13 +2249,95 @@ export default function App() {
     (deviceId = draftSelectedDevice, source?: UiSession) => {
       const index = sessionCounter.current;
       sessionCounter.current += 1;
-      const session = makeSession(`session-${Date.now()}-${index}`, `Session ${index}`, deviceId, source);
+      const id = remote ? `remote-${remoteId()}` : `session-${Date.now()}-${index}`;
+      const session = makeSession(id, `Session ${index}`, deviceId, source);
       setSessions((current) => [...current, session]);
       setActiveSessionId(session.id);
       return session;
     },
-    [draftSelectedDevice],
+    [draftSelectedDevice, remote],
   );
+
+  useEffect(() => {
+    if (!remote) return;
+    let disposed = false;
+    let running = false;
+    let requested = false;
+    const known = new Map<string, CaptureRef>();
+    async function sync() {
+      if (!remote || disposed) return;
+      requested = true;
+      if (running) return;
+      running = true;
+      try {
+        while (requested && !disposed) {
+          requested = false;
+          const listing = await remote.list();
+          if (disposed) return;
+          const visible = listing.sessions.filter((record) =>
+            !dismissedRemoteSessions.current.has(record.id) && Number.isSafeInteger(record.metadata.sample_count));
+          const ids = new Set(visible.map((record) => record.id));
+          const removed = new Set([...known.keys()].filter((id) => !ids.has(id)));
+          const previous = new Map(known);
+          known.clear();
+          for (const record of visible) known.set(record.id, record.capture);
+          setSessions((current) => {
+            const sessions = current.filter((session) => !removed.has(session.id) || captureSessionRef.current === session.id);
+            for (const record of visible) {
+              const index = sessions.findIndex((session) => session.id === record.id);
+              const existing = sessions[index];
+              if (existing && captureSessionRef.current === record.id) continue;
+              if (!existing && remote.hasImportInFlight() && record.owned) continue;
+              const job = listing.captures.find((item) => item.session_id === record.id);
+              const busy = !record.finalized || job?.state === "running";
+              const summary = job?.summary?.metadata.sample_count === record.metadata.sample_count && job.summary.metadata.captured_at === record.metadata.captured_at
+                ? job.summary : { metadata: record.metadata, bytes: record.bytes };
+              const was = previous.get(record.id);
+              const same = was?.capture_id === record.capture.capture_id;
+              if (existing && same && existing.busy === busy &&
+                existing.summary?.metadata.sample_count === summary.metadata.sample_count &&
+                existing.summary.metadata.trigger?.sample_index === summary.metadata.trigger?.sample_index) continue;
+              const title = record.metadata.source_device || record.id;
+              const session = existing ?? makeSession(record.id, title, record.metadata.source_device || DEFAULT_DEVICE_ID);
+              let next = applyLiveCaptureSummary(session, summary);
+              if (summary.metadata.trigger) next = applyCaptureTrigger(next, summary.metadata.trigger);
+              if (!existing || !same) next = { ...next, ...initialCaptureViewport(summary), workbenchSnapshot: null, tile: null };
+              if (existing?.busy && !busy) {
+                next = { ...next, ...completedCaptureViewport(session, summary, preferencesRef.current.panToTrigger) };
+              }
+              next = { ...next, busy, readOnly: !record.owned || !remote.connection.can_capture || (!job && (!existing || session.readOnly)),
+                message: job?.error ?? statusT(busy ? "capturing" : "captureComplete") };
+              if (existing) sessions[index] = next;
+              else sessions.push(next);
+            }
+            return sessions.length === current.length && sessions.every((session, index) => session === current[index]) ? current : sessions;
+          });
+          setActiveSessionId((current) => current && !removed.has(current) ? current : visible[0]?.id ?? null);
+        }
+      } catch (error) {
+        if (!disposed) setStartupMessage(String(error));
+      } finally {
+        running = false;
+      }
+    }
+    const unlisten = remote.subscribe((event) => {
+      if (event.kind === "workbench_event") {
+        const notice = event.event;
+        if (notice.kind === "annotations_changed") receiveWorkbenchResult(notice.result);
+        if (notice.kind === "analyzers_changed" || notice.kind === "reports_changed" || notice.kind === "results_changed" || notice.kind === "presentation_changed") {
+          void refreshWorkbench(notice.capture.session_id);
+        }
+        if (notice.kind === "session_released") void sync();
+      } else if (event.kind === "resync_required") {
+        void sync();
+        for (const session of sessionsRef.current) if (session.summary && !session.busy) void refreshWorkbench(session.id);
+      } else if (["capture_started", "capture_finished", "capture_imported", "capture_updated", "capture_closed", "capture_changed"].includes(event.kind)) {
+        if (event.kind !== "capture_updated" || event.update?.session_id !== captureSessionRef.current) void sync();
+      }
+    });
+    void sync();
+    return () => { disposed = true; unlisten(); };
+  }, [remote, receiveWorkbenchResult, refreshWorkbench, statusT]);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -2194,6 +2350,7 @@ export default function App() {
         (device) =>
           device.kind === "Usb" &&
           device.ready &&
+          (!remote || remote.connection.can_capture) &&
           !preparingDeviceIdsRef.current.has(device.id),
       );
       if (physicalDevices.length > 0) {
@@ -2218,7 +2375,7 @@ export default function App() {
     } catch (error) {
       setStartupMessage(String(error));
     }
-  }, []);
+  }, [remote]);
 
   useEffect(() => {
     refreshDevices();
@@ -2576,12 +2733,12 @@ export default function App() {
     [activeSession?.analyzers, graphAnalyzerDecodeSignature, visibleChannelSignature],
   );
   const visibleAnalogChannelEntries = useMemo(
-    () => (activeSession && !activeSession.readOnly
+    () => (activeSession && (!activeSession.readOnly || (remote && activeSession.workbenchSnapshot?.presentation))
       ? enabledAnalogChannels(activeSession.deviceSettings.analogChannels.slice(
           0, analogChannelCountForCapabilities(selectedCapabilities),
         ))
       : []),
-    [activeSession?.deviceSettings.analogChannels, activeSession?.readOnly, selectedCapabilities],
+    [activeSession?.deviceSettings.analogChannels, activeSession?.readOnly, activeSession?.workbenchSnapshot?.presentation, remote, selectedCapabilities],
   );
   const fittedRowHeights = useMemo(() => fitChannelRowsToViewport(graphViewportHeight, [
     ...visibleChannelIndexes.map((_, index) => ({
@@ -3381,7 +3538,7 @@ export default function App() {
         }
         if (
           analyzerCanRenderTracksLocally(analyzer, signature, sessionSnapshot.busy) &&
-          !isTauriRuntime()
+          !hasWorkbenchRuntime()
         ) {
           localTrackCount += request.tracks.length;
           localAnalyzerIds.add(analyzer.id);
@@ -3718,6 +3875,10 @@ export default function App() {
   ]);
 
   async function runCaptureForSession(session: UiSession, deviceId: string) {
+    if (remote && (!remote.connection.can_capture || !remoteOnline)) {
+      updateSession(session.id, (current) => ({ ...current, message: i18n.t("remote:permissionMissing") }));
+      return;
+    }
     if (captureSessionRef.current || sessionsRef.current.some((current) => current.busy)) {
       updateSession(session.id, (current) => ({
         ...current,
@@ -3755,7 +3916,7 @@ export default function App() {
     }
     let protocolTrigger: ProtocolTriggerConfig | undefined;
     try {
-      protocolTrigger = buildProtocolTrigger(session.analyzerTrigger, session.analyzers, nextSettings, isTauriRuntime());
+      protocolTrigger = buildProtocolTrigger(session.analyzerTrigger, session.analyzers, nextSettings, hasWorkbenchRuntime());
     } catch (error) {
       const message = error instanceof ProtocolTriggerValidationError
         ? i18n.t(`analyzers:protocolTriggerError.${error.code}`) : String(error);
@@ -4368,7 +4529,7 @@ export default function App() {
       updateSession(targetId, (session) => ({ ...session, message: statusT("stoppingCapture") }));
     }
     try {
-      await cancelCapture();
+      await cancelCapture(targetId ?? undefined);
     } catch (error) {
       if (targetId) {
         updateSession(targetId, (session) => ({ ...session, message: String(error) }));
@@ -4390,6 +4551,7 @@ export default function App() {
   }
 
   function openWaveformAnnotationEditor(annotation: WaveformAnnotation, isNew: boolean) {
+    if (editDisabledReason) return;
     const session = activeSession;
     if (!session) return;
     updateSession(session.id, (current) => ({
@@ -4429,6 +4591,10 @@ export default function App() {
   }
 
   async function commitWaveformAnnotationOperations(session: UiSession, operations: AnnotationOperation[], snapshot = session.workbenchSnapshot): Promise<boolean> {
+    if (editDisabledReason) {
+      updateSession(session.id, (current) => ({ ...current, message: editDisabledReason }));
+      return false;
+    }
     if (!snapshot || session.busy) {
       updateSession(session.id, (current) => ({ ...current, message: annotationsT("syncPending") }));
       return false;
@@ -4448,7 +4614,7 @@ export default function App() {
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session) return;
     const next = updater(session.timingMarkers);
-    if (!isTauriRuntime()) { updateSession(sessionId, (s) => ({ ...s, timingMarkers: next })); return; }
+    if (!hasWorkbenchRuntime()) { updateSession(sessionId, (s) => ({ ...s, timingMarkers: next })); return; }
     const snapshot = session.workbenchSnapshot;
     if (!snapshot || session.busy) { updateSession(sessionId, (s) => ({ ...s, message: annotationsT("syncPending") })); return; }
     if (expectedToken && expectedToken !== workbenchEditToken(snapshot)) {
@@ -4469,6 +4635,7 @@ export default function App() {
   }
 
   async function undoAnnotations(sessionId: string) {
+    if (editDisabledReason) return;
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session?.workbenchSnapshot?.undo_batch_id || session.busy) return;
     try { receiveWorkbenchResult(await undoWorkbenchAnnotations(session.workbenchSnapshot)); await refreshWorkbench(sessionId); }
@@ -4485,7 +4652,7 @@ export default function App() {
       sample: clampWaveformAnnotationSample(annotation.sample, waveformAnnotationTotalSamples()),
       title: annotation.title.trim().slice(0, WAVEFORM_ANNOTATION_TITLE_LIMIT),
     };
-    if (isTauriRuntime()) {
+    if (hasWorkbenchRuntime()) {
       const snapshot = session.annotationEditor?.snapshot ?? session.workbenchSnapshot;
       const previous = snapshot?.annotations.find((a) => a.id === saved.id);
       const operation: AnnotationOperation = { op: previous ? "update" : "create", id: saved.id, annotation: waveformAnnotationInput(saved, previous) };
@@ -4507,7 +4674,7 @@ export default function App() {
   async function deleteWaveformAnnotation(id: string) {
     const session = activeSession;
     if (!session) return;
-    if (isTauriRuntime()) {
+    if (hasWorkbenchRuntime()) {
       const snapshot = session.annotationEditor?.annotation.id === id ? session.annotationEditor.snapshot : session.workbenchSnapshot;
       if (!(await commitWaveformAnnotationOperations(session, [{ op: "delete", id }], snapshot))) return;
       updateSession(session.id, (current) => ({ ...current, annotationEditor: current.annotationEditor?.annotation.id === id ? null : current.annotationEditor,
@@ -4535,7 +4702,7 @@ export default function App() {
     const session = activeSession;
     if (!session || session.busy) return;
     const clamped = clampWaveformAnnotationSample(sample, waveformAnnotationTotalSamples());
-    if (isTauriRuntime()) {
+    if (hasWorkbenchRuntime()) {
       if (token && token !== workbenchEditToken(session.workbenchSnapshot)) {
         await refreshWorkbench(session.id);
         updateSession(session.id, (s) => ({ ...s, message: annotationsT("versionConflict") }));
@@ -4633,7 +4800,27 @@ export default function App() {
     setActiveSessionId(target.id);
   }
 
+  async function importBrowserCapture(file?: File) {
+    if (!remote) return;
+    try {
+      if (editDisabledReason) throw new Error(editDisabledReason);
+      const selectedFile = file ?? await pickBrowserCapture();
+      if (!selectedFile) return;
+      const opened = await remote.import(selectedFile);
+      const session = makeSession(opened.session_id, selectedFile.name, opened.summary.metadata.source_device, activeSession ?? undefined);
+      setSessions((current) => current.some((old) => old.id === session.id) ? current : [...current, session]);
+      await loadCaptureIntoSession(opened, session, selectedFile.name);
+    } catch (error) {
+      if (activeSession) updateSession(activeSession.id, (session) => ({ ...session, message: String(error) }));
+      else setStartupMessage(String(error));
+    }
+  }
+
   async function handleOpen() {
+    if (remote) {
+      await importBrowserCapture();
+      return;
+    }
     let target: UiSession | null = null;
     let sourcePath: string | null = null;
     try {
@@ -4670,41 +4857,53 @@ export default function App() {
 
   async function handleSave() {
     if (!activeSession?.summary || activeSession.busy) return;
+    if (remote) {
+      if (remoteOnline) setSaveSessionId(activeSession.id);
+      return;
+    }
     try {
       if (isWebUsbRuntime()) {
         await saveCapture(activeSession.id, "");
         updateSession(activeSession.id, (session) => ({ ...session, message: statusT("captureSaved") }));
         return;
       }
+      const defaultPath = `${activeSession.name || "capture"}.pxl`;
       const path = await saveDialog({
-        defaultPath: `${activeSession.name || "capture"}.pxl`,
+        defaultPath,
         filters: [
           { name: "SigPilot Project", extensions: ["pxl"] },
           { name: "Sigrok Session", extensions: ["sr"] },
           { name: "Value Change Dump", extensions: ["vcd"] },
         ],
       });
-      if (!path) return;
+      if (path) await saveSessionToPath(activeSession, path);
+    } catch (error) {
+      updateSession(activeSession.id, (session) => ({ ...session, message: String(error) }));
+    }
+  }
+
+  async function saveSessionToPath(session: UiSession, path: string) {
+    try {
       const requestedExtension = path.split(".").pop()?.toLowerCase();
       const extension = ["pxl", "sr", "vcd"].includes(requestedExtension ?? "")
         ? requestedExtension
         : "pxl";
       const outputPath = requestedExtension === extension ? path : `${path}.pxl`;
       if (extension === "sr" || extension === "vcd") {
-        await exportCapture(activeSession.id, outputPath, extension === "sr" ? "Sr" : "Vcd");
+        await exportCapture(session.id, outputPath, extension === "sr" ? "Sr" : "Vcd");
       } else {
-        await saveCapture(activeSession.id, outputPath, {
-          name: activeSession.name,
-          notes: activeSession.notes,
-          analyzers: activeSession.analyzers.map((analyzer) => saleaeAnalyzerMetadata(analyzer, activeSession.analyzers)),
-          user_annotations: activeSession.waveformAnnotations,
+        await saveCapture(session.id, outputPath, {
+          name: session.name,
+          notes: session.notes,
+          analyzers: session.analyzers.map((analyzer) => saleaeAnalyzerMetadata(analyzer, session.analyzers)),
+          user_annotations: session.waveformAnnotations,
         });
       }
       const savedName =
-        extension !== "sr" && extension !== "vcd" && preferences.renameTabToSavedCapture
+        extension !== "sr" && extension !== "vcd" && preferences.renameTabToSavedCapture && !editDisabledReason
           ? captureNameFromSavedPath(outputPath)
           : null;
-      updateSession(activeSession.id, (session) => ({
+      updateSession(session.id, (session) => ({
         ...session,
         name: savedName || session.name,
         message:
@@ -4715,7 +4914,7 @@ export default function App() {
               : statusT("captureSaved"),
       }));
     } catch (error) {
-      updateSession(activeSession.id, (session) => ({ ...session, message: String(error) }));
+      updateSession(session.id, (session) => ({ ...session, message: String(error) }));
     }
   }
 
@@ -5132,7 +5331,7 @@ export default function App() {
 
   function previewChannelTrim(mode: ChannelDeleteDataMode) {
     const menu = channelContextMenu;
-    if (!activeSession?.summary || !menu) return;
+    if (trimDisabledReason || !activeSession?.summary || !menu) return;
 
     const total = activeSession.summary.metadata.sample_count;
     const range = resolveChannelTrimRange({
@@ -5372,7 +5571,7 @@ export default function App() {
     decoderBackend: DecoderBackendKind = "sigrok_native",
     catalogItem?: SigrokDecoderCatalogItem | null,
   ) {
-    if (!activeSession) return;
+    if (editDisabledReason || catalogItem?.runner_status === "remote_unavailable" || !activeSession) return;
     const firstEnabledChannel = activeSession.deviceSettings.digitalChannels.findIndex(Boolean);
     const startChannel = channelIndex ?? Math.max(0, firstEnabledChannel);
     setAnalyzerInEdit({
@@ -5388,7 +5587,7 @@ export default function App() {
   }
 
   function beginEditAnalyzer(analyzerId: string) {
-    if (!activeSession) return;
+    if (editDisabledReason || !activeSession) return;
     const analyzer = activeSession.analyzers.find((item) => item.id === analyzerId);
     if (!analyzer) return;
     setAnalyzerInEdit({ analyzer: { ...analyzer }, isNew: false, sessionId: activeSession.id, workbenchSnapshot: activeSession.workbenchSnapshot });
@@ -5518,7 +5717,7 @@ export default function App() {
   }
 
   function openSidebarPanel(panel: SidebarPanel) {
-    const allowed = getSidebarPanelAllowed(panel, activeSession, { showAdvanced: preferences.showAdvancedPanel });
+    const allowed = getSidebarPanelAllowed(panel, activeSession, { showAdvanced: preferences.showAdvancedPanel, remote: Boolean(remote) });
     if (!allowed.isVisible || !allowed.isSelectable) {
       if (activeSession && allowed.disabledReasonKey) {
         updateSession(activeSession.id, (session) => ({
@@ -5611,6 +5810,7 @@ export default function App() {
     choiceOrName: AnalyzerLibraryChoice | string,
     backend: DecoderBackendKind = "sigrok_native",
   ) {
+    if (editDisabledReason || (typeof choiceOrName !== "string" && choiceOrName.disabledReason)) return;
     if (typeof choiceOrName === "string") {
       beginAddAnalyzer(choiceOrName, undefined, backend);
       return;
@@ -5656,6 +5856,7 @@ export default function App() {
   }
 
   function handleAddMarkerPair() {
+    if (editDisabledReason) return;
     openSidebarPanel("timingMarkers");
     if (!activeSession) return;
     if (!activeSession.summary) {
@@ -5686,6 +5887,7 @@ export default function App() {
   }
 
   function handleAddSingleMarker() {
+    if (editDisabledReason) return;
     openSidebarPanel("timingMarkers");
     if (!activeSession) return;
     if (!activeSession.summary) {
@@ -5732,7 +5934,7 @@ export default function App() {
   }
 
   function addSingleMarkerAtSample(sample: number) {
-    if (!activeSession?.summary || activeSession.busy || activeSession.timingMarkerPlacement) return;
+    if (editDisabledReason || !activeSession?.summary || activeSession.busy || activeSession.timingMarkerPlacement) return;
     const marker = createTimingMarker(activeSession, "single", sample);
     void changeTimingMarkers(activeSession.id, (markers) => [...markers.map((m) => ({ ...m, graphPopupOpen: null, selected: false })), marker]);
   }
@@ -5742,7 +5944,8 @@ export default function App() {
     if (!target || target.busy) return;
     const nextSessions = sessions.filter((session) => session.id !== sessionId);
     const targetIndex = sessions.findIndex((session) => session.id === sessionId);
-    void releaseGraphSession(sessionId);
+    if (remote) dismissedRemoteSessions.current.add(sessionId);
+    void releaseGraphSession(sessionId).catch((error) => setStartupMessage(String(error)));
     mcpCaptureSessionsRef.current.delete(sessionId);
     setSessions(nextSessions);
     if (activeSessionId === sessionId) {
@@ -5776,13 +5979,14 @@ export default function App() {
     if (!selectedPanel) return;
     const allowed = getSidebarPanelAllowed(selectedPanel, activeSession, {
       showAdvanced: preferences.showAdvancedPanel,
+      remote: Boolean(remote),
     });
     if (!allowed.isVisible || !allowed.isSelectable) {
       setSelectedPanel(undefined);
     }
     // showAdvancedPanel matters here: hiding the advanced panel must close it if
     // it is the panel currently open.
-  }, [activeSession, preferences.showAdvancedPanel, selectedPanel]);
+  }, [activeSession, preferences.showAdvancedPanel, remote, selectedPanel]);
 
   useEffect(() => {
     const shortcutState = sidebarShortcutRef.current;
@@ -6028,37 +6232,42 @@ export default function App() {
     ? sessions.find((session) => session.id === analyzerInEdit.sessionId) ?? null
     : null;
 
+  const saveSession = sessions.find((session) => session.id === saveSessionId);
   return (
-    <main className="logic-root">
+    <main className="logic-root"
+      onDragOver={remote ? (event) => {
+        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      } : undefined}
+      onDrop={remote ? (event) => {
+        const file = event.dataTransfer.files[0];
+        if (!file) return;
+        event.preventDefault();
+        void importBrowserCapture(file);
+      } : undefined}>
       <section className="appContent">
-        <header className="logic-windowbar">
-          <div className="product-mark">
-            <Activity size={15} />
-            <span>SigPilot</span>
-          </div>
-          <div className="window-status">
-            <span>{activeMessage}</span>
-          </div>
-          <div className="window-actions">
-            {!isWebUsbRuntime() && <button className="tool-button text-tool" title={i18n.t("terminal:open")} onClick={() => window.dispatchEvent(new Event("sigpilot:toggle-terminal"))}>
-              <Terminal size={14} />
-              {i18n.t("terminal:title")}
-            </button>}
-            {!isWebUsbRuntime() && <button className="tool-button text-tool" title={t("openCapture")} onClick={handleOpen}>
-              <FolderOpen size={14} />
-              {t("open")}
-            </button>}
-            <button
-              className="tool-button text-tool"
-              title={t("saveCapture")}
-              onClick={handleSave}
-              disabled={!activeSession?.summary || activeSession.busy}
-            >
-              <Save size={14} />
-              {t("save")}
-            </button>
-          </div>
-        </header>
+        <WorkbenchWindowBar status={<span>{remote && !remoteOnline ? i18n.t("remote:offline") : activeMessage}</span>}>
+          {!isWebUsbRuntime() && <button className="tool-button text-tool" disabled={Boolean(remote)} title={i18n.t(remote ? "remote:hostOnlyControl" : "terminal:open")} onClick={() => window.dispatchEvent(new Event("sigpilot:toggle-terminal"))}>
+            <Terminal size={14} />
+            {i18n.t("terminal:title")}
+          </button>}
+          {!isWebUsbRuntime() && <button className="tool-button text-tool" disabled={Boolean(editDisabledReason)} title={editDisabledReason ?? t("openCapture")} onClick={handleOpen}>
+            <FolderOpen size={14} />
+            {t("open")}
+          </button>}
+          {remote && <button className="tool-button text-tool" type="button" onClick={onRemoteLogout} title={i18n.t("remote:logout")}>
+            <LogOut size={14} />
+            {i18n.t("remote:logout")}
+          </button>}
+          <button
+            className="tool-button text-tool"
+            title={t("saveCapture")}
+            onClick={handleSave}
+            disabled={!activeSession?.summary || activeSession.busy || Boolean(remote && !remoteOnline)}
+          >
+            <Save size={14} />
+            {t("save")}
+          </button>
+        </WorkbenchWindowBar>
 
         <section className={`mainArea ${activeSession ? "" : "emptySession"}`}>
           <section className="graphRowsMain">
@@ -6075,6 +6284,7 @@ export default function App() {
                   graphWidthPx={activeSession?.canvasWidth ?? 0}
                   sampleRateHz={activeSession?.summary?.metadata.sample_rate_hz ?? activeSettings.sample_rate_hz}
                   sessionId={activeSession?.id}
+                  themeRevision={themeRevision}
                   timeOriginSample={activeSession?.summary?.metadata.trigger?.sample_index ?? 0}
                   viewportSamples={activeSession?.summary ? activeSession.viewportSamples : 0}
                   viewportStart={activeSession?.summary ? activeSession.viewportStart : 0}
@@ -6082,9 +6292,11 @@ export default function App() {
                 <LogicToolbar
                   availableAnalyzers={availableAnalyzers}
                   busy={Boolean(activeSession?.busy)}
+                  captureDisabledReason={captureDisabledReason}
+                  editDisabledReason={editDisabledReason}
                   hasCapture={Boolean(activeSession?.summary)}
                   memoryUsage={activeSession?.memoryUsage ?? null}
-                  readOnly={Boolean(activeSession?.readOnly)}
+                  readOnly={Boolean(activeSession?.readOnly || (remote && (!remote.connection.can_capture || !remoteOnline)))}
                   onCommand={invokeCommand}
                   onFit={fitViewport}
                   onStart={handleCapture}
@@ -6212,7 +6424,8 @@ export default function App() {
                         onAddAnnotation={() =>
                           addWaveformAnnotation(channelContextMenu.channelIndex, channelContextMenu.sample)
                         }
-                        annotationAnchorAvailable={Boolean(activeSession.summary) && !activeSession.busy}
+                        annotationAnchorAvailable={Boolean(activeSession.summary) && !activeSession.busy && !editDisabledReason}
+                        trimDisabledReason={trimDisabledReason}
                         onClose={() => setChannelContextMenu(null)}
                         onDeleteDataAfter={() => previewChannelTrim("after")}
                         onDeleteDataBefore={() => previewChannelTrim("before")}
@@ -6324,7 +6537,7 @@ export default function App() {
                       <WaveformAnnotationsOverlay
                         editToken={workbenchEditToken(activeSession.workbenchSnapshot)}
                         annotations={activeSession.waveformAnnotations ?? []}
-                        busy={activeSession.busy}
+                        busy={activeSession.busy || Boolean(editDisabledReason)}
                         onDelete={deleteWaveformAnnotation}
                         onEdit={(annotation) => openWaveformAnnotationEditor(annotation, false)}
                         onMove={moveWaveformAnnotation}
@@ -6413,6 +6626,7 @@ export default function App() {
                   <TimingMarkersOverlay
                     editToken={workbenchEditToken(activeSession.workbenchSnapshot)}
                     busy={activeSession.busy}
+                    readOnlyReason={editDisabledReason}
                     markers={activeSession.timingMarkers}
                     onChangeMarkers={(updater, token) => void changeTimingMarkers(activeSession.id, updater, token)}
                     onChangePlacement={(updater) =>
@@ -6488,12 +6702,22 @@ export default function App() {
           <RightSidebar
             availableAnalyzers={availableAnalyzers}
             devices={devices}
-            extensions={extensions}
-            logStatus={logStatus}
-            onChangeExtensions={(updater) => setExtensions((current) => updater(current))}
+            remote={remote ? { captureDisabledReason, editDisabledReason } : undefined}
+            hostTools={{
+              extensions,
+              logStatus,
+              onChangeExtensions: setExtensions,
+              onClearLogs: handleClearLogs,
+              onCopyLogFiles: handleCopyLogFiles,
+              onCopyLogs: handleCopyLogs,
+              onSaveLogs: handleSaveLogs,
+              onNotify: (message) => {
+                if (activeSession) updateSession(activeSession.id, (session) => ({ ...session, message }));
+                else setStartupMessage(message);
+              },
+            }}
             onChangePreferences={(updater) => setPreferences(updater)}
             onOpenPreferences={() => setPreferencesOpen(true)}
-            onCreateSession={createSessionFromFooter}
             onAddAnalyzer={handleAddAnalyzer}
             onAddRangeMeasurement={handleAddRangeMeasurement}
             onAddMarkerPair={handleAddMarkerPair}
@@ -6501,21 +6725,10 @@ export default function App() {
             onChangeTimingMarkers={(updater, token) => activeSession && void changeTimingMarkers(activeSession.id, updater, token)}
             onUndoAnnotations={() => activeSession && void undoAnnotations(activeSession.id)}
             onDecodeAnalyzer={(analyzerId) => activeSession && handleDecodeAnalyzer(activeSession.id, analyzerId)}
-            onClearLogs={handleClearLogs}
-            onCopyLogFiles={handleCopyLogFiles}
-            onCopyLogs={handleCopyLogs}
-            onSaveLogs={handleSaveLogs}
             onEditAnalyzer={beginEditAnalyzer}
             onGoToAnalyzerFrame={(analyzerId, frameIndex, zoom, frame) =>
               goToAnalyzerFrame(analyzerId, frameIndex, zoom, frame)
             }
-            onNotify={(message) => {
-              if (activeSession) {
-                updateSession(activeSession.id, (session) => ({ ...session, message }));
-              } else {
-                setStartupMessage(message);
-              }
-            }}
             onRefreshDevices={refreshDevices}
             onSelectDevice={setSelectedDeviceForActive}
             onSelectPanel={toggleSidebarPanel}
@@ -6583,6 +6796,10 @@ export default function App() {
           />
         )}
 
+        {saveSession && <CaptureSaveDialog name={saveSession.name} onClose={() => setSaveSessionId(null)} onSave={(filename) => {
+          setSaveSessionId(null);
+          if (remoteOnline && saveSession.summary && !saveSession.busy) void saveSessionToPath(saveSession, filename);
+        }} />}
         {preferencesOpen && (
           <PreferencesDialog
             onChange={setPreferences}
@@ -6598,6 +6815,8 @@ export default function App() {
         <BottomBar
           activeSessionId={activeSessionId}
           devices={devices}
+          remote={Boolean(remote)}
+          editDisabledReason={editDisabledReason}
           footerPopover={footerPopover}
           onCloseSession={closeSession}
           onCreateSession={createSessionFromFooter}
@@ -6605,7 +6824,7 @@ export default function App() {
           onRefreshDevices={refreshDevices}
           onRenameSession={(sessionId, name) =>
             updateSession(sessionId, (session) =>
-              session.readOnly ? session : { ...session, name: name.trim() ? name : session.name },
+              (remote ? editDisabledReason : session.readOnly) ? session : { ...session, name: name.trim() ? name : session.name },
             )
           }
           onSelectDevice={setSelectedDeviceForActive}
@@ -6625,7 +6844,7 @@ export default function App() {
           zoomLabel={zoomLabel}
         />
       </section>
-      {!isWebUsbRuntime() && <FloatingTerminal />}
+      {!isWebUsbRuntime() && !remote && <FloatingTerminal />}
     </main>
   );
 }
@@ -6643,16 +6862,6 @@ function StrictModeDroppable({ children, ...props }: DroppableProps) {
 
   if (!enabled) return null;
   return <Droppable {...props}>{children}</Droppable>;
-}
-
-function SaleaeSidebarIcon({ iconUrl }: { iconUrl: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="saleaeSidebarIcon"
-      style={{ "--sidebar-icon-url": `url(${iconUrl})` } as CSSProperties}
-    />
-  );
 }
 
 function ChannelLabelRow({
@@ -6742,11 +6951,10 @@ function ChannelLabelRow({
       tabIndex={0}
       title={`${label} - double click to rename`}
     >
-      <span className="channelHeader digital small focusable">
-        <span className="channelNumber">{index}</span>
-      </span>
-      <span className="channelText">
-        {isEditing ? (
+      <DigitalChannelLabel
+        index={index}
+        isTrigger={isTrigger}
+        label={isEditing ? (
           <input
             aria-label={`Rename D${index}`}
             className="channelNameInput"
@@ -6757,13 +6965,8 @@ function ChannelLabelRow({
             ref={inputRef}
             value={draft}
           />
-        ) : (
-          <strong>{label}</strong>
-        )}
-        <small>
-          D{index}
-          {isTrigger ? " - trigger" : ""}
-        </small>
+        ) : <strong>{label}</strong>}
+      >
         {analyzerRoleRows.length > 0 && (
           <span className="channelAnalyzerSubtitle">
             {analyzerRoleRows.map((row) => (
@@ -6774,7 +6977,7 @@ function ChannelLabelRow({
             ))}
           </span>
         )}
-      </span>
+      </DigitalChannelLabel>
     </div>
   );
 }
@@ -7145,6 +7348,7 @@ function ChannelContextMenu({
   onToggleInteractiveMeasurement,
   refElement,
   screenshotDestination,
+  trimDisabledReason,
   x,
   y,
 }: {
@@ -7175,6 +7379,7 @@ function ChannelContextMenu({
   onToggleInteractiveMeasurement: () => void;
   refElement: RefObject<HTMLDivElement>;
   screenshotDestination: ScreenshotDestination;
+  trimDisabledReason?: string;
   x: number;
   y: number;
 }) {
@@ -7236,11 +7441,13 @@ function ChannelContextMenu({
       )}
       {isChannelDeleteDataVisible(hasCapture) && (
         <>
-          <ChannelMenuSubmenu label={t("deleteData")}>
-            <ChannelMenuSelectionItem label={t("deleteBefore")} onClick={() => run(onDeleteDataBefore)} />
-            <ChannelMenuSelectionItem label={t("deleteAfter")} onClick={() => run(onDeleteDataAfter)} />
-            <ChannelMenuSelectionItem label={t("deleteOffScreen")} onClick={() => run(onDeleteDataOffscreen)} />
-          </ChannelMenuSubmenu>
+          {trimDisabledReason ? <ChannelMenuSelectionItem disabled label={t("deleteData")} tooltip={trimDisabledReason} onClick={onClose} /> : (
+            <ChannelMenuSubmenu label={t("deleteData")}>
+              <ChannelMenuSelectionItem label={t("deleteBefore")} onClick={() => run(onDeleteDataBefore)} />
+              <ChannelMenuSelectionItem label={t("deleteAfter")} onClick={() => run(onDeleteDataAfter)} />
+              <ChannelMenuSelectionItem label={t("deleteOffScreen")} onClick={() => run(onDeleteDataOffscreen)} />
+            </ChannelMenuSubmenu>
+          )}
           <ChannelMenuSeparator />
         </>
       )}
@@ -7400,7 +7607,7 @@ function ChannelMenuSeparator() {
   return <div className="channelContextSeparator" role="separator" />;
 }
 
-function CursorOverlay({
+export function CursorOverlay({
   onUpdateSession,
   session,
 }: {
@@ -7484,8 +7691,9 @@ function CursorOverlay({
   );
 }
 
-function RangeMeasurementsOverlay({
+export function RangeMeasurementsOverlay({
   onOpenExtensions,
+  snapToHost = true,
   onUpdateSession,
   rowHeights,
   rowTopInsets,
@@ -7494,6 +7702,7 @@ function RangeMeasurementsOverlay({
   visibleChannelIndexes,
 }: {
   onOpenExtensions: () => void;
+  snapToHost?: boolean;
   onUpdateSession: (updater: (session: UiSession) => UiSession) => void;
   rowHeights: number[];
   rowTopInsets: number[];
@@ -7600,6 +7809,7 @@ function RangeMeasurementsOverlay({
     host: HTMLElement,
     fixedChannelIndex?: number,
   ) {
+    if (!snapToHost) return;
     const next = pointerToPlacement(clientX, clientY, host, fixedChannelIndex);
     if (!next) return;
     const requestId = rangeSnapRequestRef.current + 1;
@@ -8564,6 +8774,8 @@ function LegacyTimingMarkersOverlay({
 function BottomBar({
   activeSessionId,
   devices,
+  remote,
+  editDisabledReason,
   footerPopover,
   onChangeLocale,
   onCloseSession,
@@ -8588,6 +8800,8 @@ function BottomBar({
 }: {
   activeSessionId: string | null;
   devices: DeviceInfo[];
+  remote?: boolean;
+  editDisabledReason?: string;
   footerPopover: FooterPopover;
   onChangeLocale: (locale: AppLocale) => void;
   onCloseSession: (sessionId: string) => void;
@@ -8642,6 +8856,8 @@ function BottomBar({
         {sessions.map((session) => (
           <SessionTab
             isActive={session.id === activeSessionId}
+            canRename={remote ? !editDisabledReason : !session.readOnly}
+            lockReason={remote ? i18n.t("remote:captureLocked") : undefined}
             key={session.id}
             onClose={() => onCloseSession(session.id)}
             onDuplicate={() => onDuplicateSession(session.id)}
@@ -8744,6 +8960,8 @@ function BottomBar({
 
 function SessionTab({
   isActive,
+  canRename,
+  lockReason,
   onClose,
   onDuplicate,
   onRename,
@@ -8751,6 +8969,8 @@ function SessionTab({
   session,
 }: {
   isActive: boolean;
+  canRename: boolean;
+  lockReason?: string;
   onClose: () => void;
   onDuplicate: () => void;
   onRename: (name: string) => void;
@@ -8789,9 +9009,10 @@ function SessionTab({
         setContextMenu({ x: event.clientX, y: event.clientY });
       }}
     >
-      {isActive && !session.readOnly ? (
+      {isActive && canRename ? (
         <input
           aria-label={t("sessionName")}
+          maxLength={128}
           value={session.name}
           onChange={(event) => onRename(event.target.value)}
           onClick={(event) => event.stopPropagation()}
@@ -8800,7 +9021,7 @@ function SessionTab({
         <span>{session.name}</span>
       )}
       {session.readOnly && (
-        <ReadOnlyLockIcon />
+        <ReadOnlyLockIcon reason={lockReason} />
       )}
       <button
         aria-label={t("closeSession", { name: session.name })}
@@ -8842,11 +9063,11 @@ function SessionTab({
   );
 }
 
-function ReadOnlyLockIcon() {
+function ReadOnlyLockIcon({ reason }: { reason?: string }) {
   const { t } = useTranslation();
   return (
     <svg
-      aria-label={t("readOnlySession")}
+      aria-label={reason ?? t("readOnlySession")}
       className="sessionTabLock"
       width="10"
       height="14"
@@ -8940,12 +9161,35 @@ function DeviceMenuRows({
   );
 }
 
-function RightSidebar({
+interface SidebarHostTools {
+  extensions: UiExtensionRecord[];
+  logStatus: LogStatus | null;
+  onChangeExtensions: (updater: (extensions: UiExtensionRecord[]) => UiExtensionRecord[]) => void;
+  onClearLogs: () => void | Promise<void>;
+  onCopyLogFiles: () => void | Promise<void>;
+  onCopyLogs: () => void | Promise<void>;
+  onSaveLogs: () => void | Promise<void>;
+  onNotify: (message: string) => void;
+}
+
+interface RemoteAnalyzerData {
+  key: string;
+  addDisabledReason?: string;
+  unavailableReason?: string;
+  errors: ReadonlyMap<string, string>;
+  readWindow: (analyzers: UiAnalyzerInstance[], query: string, start: number, end: number) => Promise<AnalyzerFrameTableWindow>;
+}
+
+interface RemoteSidebarOptions {
+  captureDisabledReason?: string;
+  editDisabledReason?: string;
+}
+
+export function RightSidebar({
   availableAnalyzers,
   devices,
-  extensions,
-  logStatus,
-  onChangeExtensions,
+  hostTools,
+  remote,
   onChangePreferences,
   onAddAnalyzer,
   onAddRangeMeasurement,
@@ -8953,17 +9197,11 @@ function RightSidebar({
   onAddSingleMarker,
   onChangeTimingMarkers,
   onUndoAnnotations,
-  onCreateSession,
   onDecodeAnalyzer,
-  onClearLogs,
-  onCopyLogFiles,
-  onCopyLogs,
   onEditAnalyzer,
   onGoToAnalyzerFrame,
-  onNotify,
   onOpenPreferences,
   onRefreshDevices,
-  onSaveLogs,
   onSelectDevice,
   onSelectPanel,
   onSidebarPanelWidthChange,
@@ -8979,13 +9217,8 @@ function RightSidebar({
 }: {
   availableAnalyzers: AnalyzerLibraryChoice[];
   devices: DeviceInfo[];
-  extensions: UiExtensionRecord[];
-  logStatus: LogStatus | null;
-  onClearLogs: () => void | Promise<void>;
-  onCopyLogFiles: () => void | Promise<void>;
-  onCopyLogs: () => void | Promise<void>;
-  onSaveLogs: () => void | Promise<void>;
-  onChangeExtensions: (updater: (extensions: UiExtensionRecord[]) => UiExtensionRecord[]) => void;
+  hostTools?: SidebarHostTools;
+  remote?: RemoteSidebarOptions;
   onChangePreferences: (updater: (current: UiPreferences) => UiPreferences) => void;
   onAddAnalyzer: (choiceOrName: AnalyzerLibraryChoice | string, backend?: DecoderBackendKind) => void;
   onAddRangeMeasurement: () => void;
@@ -8993,11 +9226,9 @@ function RightSidebar({
   onAddSingleMarker: () => void;
   onChangeTimingMarkers: (updater: (markers: UiTimingMarker[]) => UiTimingMarker[], token?: string) => void;
   onUndoAnnotations: () => void;
-  onCreateSession: (deviceId?: string) => void;
   onDecodeAnalyzer: (analyzerId: string) => void;
   onEditAnalyzer: (analyzerId: string) => void;
   onGoToAnalyzerFrame: (analyzerId: string, frameIndex: number, zoom: boolean, frame?: DecodedFrame) => void;
-  onNotify: (message: string) => void;
   onOpenPreferences: () => void;
   onRefreshDevices: () => void;
   onSelectDevice: (deviceId: string) => void;
@@ -9015,6 +9246,8 @@ function RightSidebar({
 }) {
   const { t: panelsT } = useTranslation("panels");
   const { t: settingsT } = useTranslation("settings");
+  const panelOptions = { showAdvanced: preferences.showAdvancedPanel, remote: Boolean(remote || currentRemoteRuntime()) };
+  const activePanel = remote && selectedPanel && !getSidebarPanelAllowed(selectedPanel, session, panelOptions).isSelectable ? undefined : selectedPanel;
   const resizeHandleRef = useRef<HTMLDivElement | null>(null);
   const resizeDragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const resizeListenersCleanupRef = useRef<(() => void) | null>(null);
@@ -9075,7 +9308,7 @@ function RightSidebar({
       className="saleaeSidebarRoot"
       style={{ "--sidebar-panel-width": `${sidebarPanelWidth}px` } as CSSProperties}
     >
-      {selectedPanel && (
+      {activePanel && (
         <section className="sidebarActiveComponent">
           <div
             ref={resizeHandleRef}
@@ -9087,9 +9320,8 @@ function RightSidebar({
           <SidebarPanelContent
             availableAnalyzers={availableAnalyzers}
             devices={devices}
-            extensions={extensions}
-            logStatus={logStatus}
-            onChangeExtensions={onChangeExtensions}
+            hostTools={hostTools}
+            remote={remote}
             onChangePreferences={onChangePreferences}
             onAddAnalyzer={onAddAnalyzer}
             onAddRangeMeasurement={onAddRangeMeasurement}
@@ -9097,22 +9329,16 @@ function RightSidebar({
             onAddSingleMarker={onAddSingleMarker}
             onChangeTimingMarkers={onChangeTimingMarkers}
             onUndoAnnotations={onUndoAnnotations}
-            onCreateSession={onCreateSession}
             onDecodeAnalyzer={onDecodeAnalyzer}
             onEditAnalyzer={onEditAnalyzer}
-            onClearLogs={onClearLogs}
-            onCopyLogFiles={onCopyLogFiles}
-            onCopyLogs={onCopyLogs}
-            onSaveLogs={onSaveLogs}
             onGoToAnalyzerFrame={onGoToAnalyzerFrame}
-            onNotify={onNotify}
             onRefreshDevices={onRefreshDevices}
             onSelectDevice={onSelectDevice}
             onSelectPanel={onSelectPanel}
             onUpdateSession={onUpdateSession}
             onUpdateSettings={onUpdateSettings}
             onViewportChange={onViewportChange}
-            panel={selectedPanel}
+            panel={activePanel}
             preferences={preferences}
             selectedCapabilities={selectedCapabilities}
             selectedDevice={selectedDevice}
@@ -9124,30 +9350,24 @@ function RightSidebar({
         <div className="panelSwitcherTopSection">
           {SIDEBAR_PANELS.map((panel) => {
             const meta = panelMeta[panel];
-            const allowed = getSidebarPanelAllowed(panel, session, {
-              showAdvanced: preferences.showAdvancedPanel,
-            });
+            const allowed = getSidebarPanelAllowed(panel, session, panelOptions);
             if (!allowed.isVisible) return null;
-            const isSelected = selectedPanel === panel;
+            const isSelected = activePanel === panel;
             const shortcut = SIDEBAR_PANEL_SHORTCUTS[panel];
             const label = panelsT(meta.labelKey);
             const title = shortcut ? `${label} (${shortcut})` : label;
             return (
-              <button
-                className={`singleSwitcher ${allowed.isSelectable ? "selectableSwitcher" : "disabledSwitcher"} ${isSelected ? "selectedSwitcher" : ""}`}
-                aria-disabled={!allowed.isSelectable}
-                aria-label={title}
-                data-help-tooltip={allowed.disabledReasonKey ? panelsT(allowed.disabledReasonKey) : title}
-                data-help-tooltip-at="left"
+              <WorkbenchRailButton
                 key={panel}
-                onClick={() => {
-                  if (allowed.isSelectable) onSelectPanel(isSelected ? undefined : panel);
-                }}
-                type="button"
+                title={title}
+                tooltip={allowed.disabledReasonKey ? panelsT(allowed.disabledReasonKey) : undefined}
+                selected={isSelected}
+                selectable={allowed.isSelectable}
+                onClick={() => onSelectPanel(isSelected ? undefined : panel)}
               >
                 <SaleaeSidebarIcon iconUrl={meta.iconUrl} />
                 {panel === "measurements" && session?.rangeMeasurements.length ? <span className="indicatorDot" /> : null}
-              </button>
+              </WorkbenchRailButton>
             );
           })}
         </div>
@@ -9170,9 +9390,8 @@ function RightSidebar({
 function SidebarPanelContent({
   availableAnalyzers,
   devices,
-  extensions,
-  logStatus,
-  onChangeExtensions,
+  hostTools,
+  remote,
   onChangePreferences,
   onAddAnalyzer,
   onAddRangeMeasurement,
@@ -9180,16 +9399,10 @@ function SidebarPanelContent({
   onAddSingleMarker,
   onChangeTimingMarkers,
   onUndoAnnotations,
-  onCreateSession,
   onDecodeAnalyzer,
-  onClearLogs,
-  onCopyLogFiles,
-  onCopyLogs,
   onEditAnalyzer,
   onGoToAnalyzerFrame,
-  onNotify,
   onRefreshDevices,
-  onSaveLogs,
   onSelectDevice,
   onSelectPanel,
   onUpdateSession,
@@ -9203,13 +9416,8 @@ function SidebarPanelContent({
 }: {
   availableAnalyzers: AnalyzerLibraryChoice[];
   devices: DeviceInfo[];
-  extensions: UiExtensionRecord[];
-  logStatus: LogStatus | null;
-  onCopyLogFiles: () => void | Promise<void>;
-  onClearLogs: () => void | Promise<void>;
-  onCopyLogs: () => void | Promise<void>;
-  onSaveLogs: () => void | Promise<void>;
-  onChangeExtensions: (updater: (extensions: UiExtensionRecord[]) => UiExtensionRecord[]) => void;
+  hostTools?: SidebarHostTools;
+  remote?: RemoteSidebarOptions;
   onChangePreferences: (updater: (current: UiPreferences) => UiPreferences) => void;
   onAddAnalyzer: (choiceOrName: AnalyzerLibraryChoice | string, backend?: DecoderBackendKind) => void;
   onAddRangeMeasurement: () => void;
@@ -9217,11 +9425,9 @@ function SidebarPanelContent({
   onAddSingleMarker: () => void;
   onChangeTimingMarkers: (updater: (markers: UiTimingMarker[]) => UiTimingMarker[], token?: string) => void;
   onUndoAnnotations: () => void;
-  onCreateSession: (deviceId?: string) => void;
   onDecodeAnalyzer: (analyzerId: string) => void;
   onEditAnalyzer: (analyzerId: string) => void;
   onGoToAnalyzerFrame: (analyzerId: string, frameIndex: number, zoom: boolean, frame?: DecodedFrame) => void;
-  onNotify: (message: string) => void;
   onRefreshDevices: () => void;
   onSelectDevice: (deviceId: string) => void;
   onSelectPanel: (panel: SidebarPanel | undefined) => void;
@@ -9255,6 +9461,8 @@ function SidebarPanelContent({
       {panel === "devices" && session && (
         <DeviceSettingsPanel
           devices={devices}
+          remote={Boolean(remote)}
+          disabledReason={remote?.captureDisabledReason}
           onRefreshDevices={onRefreshDevices}
           onSelectDevice={onSelectDevice}
           onUpdateSession={onUpdateSession}
@@ -9266,6 +9474,8 @@ function SidebarPanelContent({
       )}
       {panel === "recordingSettings" && session && (
         <RecordingSettingsPanel
+          remote={Boolean(remote)}
+          disabledReason={remote?.captureDisabledReason}
           onUpdateSession={onUpdateSession}
           onUpdateSettings={onUpdateSettings}
           selectedCapabilities={selectedCapabilities}
@@ -9275,6 +9485,7 @@ function SidebarPanelContent({
       {panel === "analyzers" && session && (
         <AnalyzersPanel
           availableAnalyzers={availableAnalyzers}
+          editDisabledReason={remote?.editDisabledReason}
           onAddAnalyzer={onAddAnalyzer}
           onDecodeAnalyzer={onDecodeAnalyzer}
           onEditAnalyzer={onEditAnalyzer}
@@ -9293,6 +9504,7 @@ function SidebarPanelContent({
       {panel === "measurements" && session && (
         <MeasurementsPanel
           onAdd={onAddRangeMeasurement}
+          extensionsDisabledReason={remote && panelsT("disabledRemoteHostOnly")}
           onOpenExtensions={() => onSelectPanel("extensions")}
           onUpdateSession={onUpdateSession}
           onViewportChange={onViewportChange}
@@ -9304,6 +9516,7 @@ function SidebarPanelContent({
           editToken={workbenchEditToken(session.workbenchSnapshot)}
           canUndo={Boolean(session.workbenchSnapshot?.undo_batch_id)}
           onUndo={onUndoAnnotations}
+          readOnlyReason={remote?.editDisabledReason}
           busy={session.busy}
           hasCapture={Boolean(session.summary)}
           markers={session.timingMarkers}
@@ -9318,24 +9531,26 @@ function SidebarPanelContent({
           viewportSamples={session.viewportSamples}
         />
       )}
-      {panel === "extensions" && (
+      {panel === "extensions" && hostTools && (
         <ExtensionsPanel
           busy={Boolean(session?.busy)}
-          extensions={extensions}
-          onChange={onChangeExtensions}
-          onNotify={onNotify}
+          extensions={hostTools.extensions}
+          onChange={hostTools.onChangeExtensions}
+          onNotify={hostTools.onNotify}
         />
       )}
       {panel === "notes" && session && (
         <CaptureNotesPanel
           notes={session.notes}
+          readOnlyReason={remote?.editDisabledReason}
           onChange={(notes) => onUpdateSession((current) => ({ ...current, notes }))}
         />
       )}
-      {panel === "mcp" && <McpSettingsPanel />}
-      {panel === "remote" && <RemoteSettingsPanel />}
-      {panel === "advanced" && (
+      {panel === "mcp" && !remote && <McpSettingsPanel />}
+      {panel === "remote" && !remote && <RemoteSettingsPanel />}
+      {panel === "advanced" && hostTools && (
         <AdvancedOptionsPanel
+          showHostLogging={!remote}
           diagnostics={{
             captureBytes: session?.summary?.bytes ?? 0,
             memoryBufferBytes: session?.memoryUsage?.buffer_bytes ?? 0,
@@ -9344,12 +9559,12 @@ function SidebarPanelContent({
             sampleRateHz: session?.summary?.metadata.sample_rate_hz ?? 0,
             sessionId: session?.id ?? null,
           }}
-          logStatus={logStatus}
+          logStatus={hostTools.logStatus}
           onChangePreferences={onChangePreferences}
-          onClearLogs={onClearLogs}
-          onCopyLogFiles={onCopyLogFiles}
-          onCopyLogs={onCopyLogs}
-          onSaveLogs={onSaveLogs}
+          onClearLogs={hostTools.onClearLogs}
+          onCopyLogFiles={hostTools.onCopyLogFiles}
+          onCopyLogs={hostTools.onCopyLogs}
+          onSaveLogs={hostTools.onSaveLogs}
           onReset={() => onChangePreferences(() => DEFAULT_UI_PREFERENCES)}
           preferences={preferences}
         />
@@ -9360,6 +9575,8 @@ function SidebarPanelContent({
 
 function DeviceSettingsPanel({
   devices,
+  disabledReason,
+  remote = false,
   onRefreshDevices,
   onSelectDevice,
   onUpdateSession,
@@ -9369,6 +9586,8 @@ function DeviceSettingsPanel({
   session,
 }: {
   devices: DeviceInfo[];
+  disabledReason?: string;
+  remote?: boolean;
   onRefreshDevices: () => void;
   onSelectDevice: (deviceId: string) => void;
   onUpdateSession: (updater: (session: UiSession) => UiSession) => void;
@@ -9381,6 +9600,7 @@ function DeviceSettingsPanel({
   const [showDeviceInfo, setShowDeviceInfo] = useState(false);
   const [pwmBusy, setPwmBusy] = useState(false);
   const selected = devices.find((device) => device.id === selectedDevice);
+  const hostOnly = remote && selected?.kind !== "Fake" ? deviceT("remote:hostOnlyControl") : undefined;
   const activeBackendMode = backendCaptureMode(session.deviceSettings.captureMode);
   const maxDigitalChannels = maxChannelsForCapabilities(selectedCapabilities, activeBackendMode);
   const sampleRateOptions = sampleRateSelectOptionsForCapabilities(
@@ -9541,7 +9761,7 @@ function DeviceSettingsPanel({
   }
 
   async function applyPwm0() {
-    if (!selected || pwmBusy || session.busy) return;
+    if (disabledReason || !selected || pwmBusy || session.busy) return;
     setPwmBusy(true);
     try {
       const configuration = await configurePwm(selectedDevice, {
@@ -9701,10 +9921,10 @@ function DeviceSettingsPanel({
         <div className="deviceSettingsBlockTitle">
           <span>{deviceT("analog")}</span>
           <div className="deviceSettingsActions">
-            <button type="button" onClick={() => selectAllAnalogChannels(true)}>
+            <button disabled={Boolean(hostOnly)} title={hostOnly} type="button" onClick={() => selectAllAnalogChannels(true)}>
               {deviceT("all")}
             </button>
-            <button type="button" onClick={() => selectAllAnalogChannels(false)}>
+            <button disabled={Boolean(hostOnly)} title={hostOnly} type="button" onClick={() => selectAllAnalogChannels(false)}>
               {deviceT("clear")}
             </button>
           </div>
@@ -9713,10 +9933,11 @@ function DeviceSettingsPanel({
           {analogChannels.map((channel, index) => (
             <button
               className={`channelPickerButton ${channel.enabled ? "enabled" : ""}`}
+              disabled={Boolean(hostOnly)}
               key={index}
               onClick={() => toggleAnalogChannel(index)}
               style={{ "--channel-color": saleaeLegacyChannelColor(index, "A") } as CSSProperties}
-              title={deviceT(channel.enabled ? "hideAndDisable" : "showAndEnable", { channel: `A${index}` })}
+              title={hostOnly ?? deviceT(channel.enabled ? "hideAndDisable" : "showAndEnable", { channel: `A${index}` })}
               type="button"
             >
               {index}
@@ -9726,7 +9947,8 @@ function DeviceSettingsPanel({
         <label className="stack-field">
           <span>{deviceT("sampleRate")}</span>
           <select
-            disabled={analogSampleRates.length === 0}
+            disabled={Boolean(hostOnly) || analogSampleRates.length === 0}
+            title={hostOnly}
             value={session.deviceSettings.analogSampleRateHz}
             onChange={(event) => updateDeviceSettings({ analogSampleRateHz: Number(event.target.value) })}
           >
@@ -9749,6 +9971,8 @@ function DeviceSettingsPanel({
           {(["FreeRun", "Timer", "Trigger"] as UiRecordingMode[]).map((mode) => (
             <button
               className={session.deviceSettings.captureMode === mode ? "active" : ""}
+              disabled={Boolean(disabledReason)}
+              title={disabledReason}
               key={mode}
               onClick={() => setCaptureMode(mode)}
               type="button"
@@ -9762,6 +9986,7 @@ function DeviceSettingsPanel({
           <label className="stack-field">
             <span>{deviceT("afterTime")}</span>
             <input
+              max={remote ? 60_000 : undefined}
               min={1}
               onChange={(event) => onUpdateSettings({ duration_ms: Number(event.target.value) })}
               type="number"
@@ -9792,6 +10017,8 @@ function DeviceSettingsPanel({
         <label className="toggle-field panel-toggle">
           <input
             checked={session.deviceSettings.trimAfterCapture}
+            disabled={Boolean(disabledReason)}
+            title={disabledReason}
             onChange={(event) => updateDeviceSettings({ trimAfterCapture: event.target.checked })}
             type="checkbox"
           />
@@ -9809,6 +10036,7 @@ function DeviceSettingsPanel({
         </label>
         <MemoryBufferSizeSetter
           bufferSizeMb={session.deviceSettings.bufferSizeMb}
+          maxMb={remote ? 64 : undefined}
           disabled={session.busy || session.readOnly}
           onChange={(bufferSizeMb) => {
             updateDeviceSettings({ bufferSizeMb });
@@ -9825,6 +10053,8 @@ function DeviceSettingsPanel({
         <label className="stack-field">
           <span>{deviceT("extTriggerMode")}</span>
           <select
+            disabled={Boolean(disabledReason)}
+            title={disabledReason}
             value={session.deviceSettings.externalTriggerMode}
             onChange={(event) =>
               updateDeviceSettings({ externalTriggerMode: event.target.value as ExternalTriggerMode })
@@ -9857,6 +10087,8 @@ function DeviceSettingsPanel({
         <label className="toggle-field panel-toggle">
           <input
             checked={session.deviceSettings.triggerOutEnabled}
+            disabled={Boolean(disabledReason)}
+            title={disabledReason}
             onChange={(event) => updateDeviceSettings({ triggerOutEnabled: event.target.checked })}
             type="checkbox"
           />
@@ -9872,6 +10104,8 @@ function DeviceSettingsPanel({
         <label className="toggle-field panel-toggle">
           <input
             checked={session.deviceSettings.pwmEnabled}
+            disabled={Boolean(disabledReason)}
+            title={disabledReason}
             onChange={(event) => updateDeviceSettings({ pwmEnabled: event.target.checked })}
             type="checkbox"
           />
@@ -9881,6 +10115,8 @@ function DeviceSettingsPanel({
           <label className="stack-field">
             <span>{deviceT("pwm0Freq")}</span>
             <input
+              disabled={Boolean(disabledReason)}
+              title={disabledReason}
               max={1_000_000}
               min={1}
               onChange={(event) => updateDeviceSettings({ pwmFrequencyHz: Number(event.target.value) })}
@@ -9892,6 +10128,8 @@ function DeviceSettingsPanel({
           <label className="stack-field">
             <span>{deviceT("pwm0Duty")}</span>
             <input
+              disabled={Boolean(disabledReason)}
+              title={disabledReason}
               max={100}
               min={0}
               onChange={(event) => updateDeviceSettings({ pwmDutyPercent: Number(event.target.value) })}
@@ -9912,7 +10150,8 @@ function DeviceSettingsPanel({
           )}
         <button
           className="deviceSettingsSmallButton pwmApplyButton"
-          disabled={!selected || pwmBusy || session.busy}
+          disabled={Boolean(disabledReason) || !selected || pwmBusy || session.busy}
+          title={disabledReason}
           onClick={() => void applyPwm0()}
           type="button"
         >
@@ -9935,9 +10174,9 @@ function DeviceSettingsPanel({
         />
       </section>
 
-      {(session.busy || session.readOnly) && (
+      {(disabledReason || session.busy || session.readOnly) && (
         <div className="deviceSettingsDisabledOverlay">
-          {session.readOnly ? deviceT("readOnlySession") : deviceT("disabledDuringCapture")}
+          {disabledReason ?? (session.readOnly ? deviceT("readOnlySession") : deviceT("disabledDuringCapture"))}
         </div>
       )}
     </div>
@@ -9947,31 +10186,35 @@ function DeviceSettingsPanel({
 function MemoryBufferSizeSetter({
   bufferSizeMb,
   disabled,
+  maxMb,
   onChange,
 }: {
   bufferSizeMb: number;
   disabled: boolean;
+  maxMb?: number;
   onChange: (bufferSizeMb: number) => void;
 }) {
   const { t: deviceT } = useTranslation("device");
-  const valueGb = Math.max(0.5, Math.round((bufferSizeMb / 1024) * 100) / 100);
-  const [draftValue, setDraftValue] = useState(String(valueGb));
+  const unit = maxMb === undefined ? 1024 : 1;
+  const step = unit === 1024 ? 0.5 : 1;
+  const value = Math.max(step, Math.round((bufferSizeMb / unit) * 100) / 100);
+  const [draftValue, setDraftValue] = useState(String(value));
 
   useEffect(() => {
-    setDraftValue(String(valueGb));
-  }, [valueGb]);
+    setDraftValue(String(value));
+  }, [value]);
 
-  function setValue(nextValueGb: number) {
-    if (!Number.isFinite(nextValueGb)) return;
-    const normalizedValue = Math.max(0.5, Math.round(nextValueGb * 100) / 100);
+  function setValue(nextValue: number) {
+    if (!Number.isFinite(nextValue)) return;
+    const normalizedValue = Math.min(maxMb ?? Infinity, Math.max(step, unit === 1 ? Math.round(nextValue) : Math.round(nextValue * 100) / 100));
     setDraftValue(String(normalizedValue));
-    onChange(Math.round(normalizedValue * 1024));
+    onChange(Math.round(normalizedValue * unit));
   }
 
   function commitDraftValue() {
     const parsedValue = Number(draftValue);
     if (!Number.isFinite(parsedValue)) {
-      setDraftValue(String(valueGb));
+      setDraftValue(String(value));
       return;
     }
     setValue(parsedValue);
@@ -9983,8 +10226,8 @@ function MemoryBufferSizeSetter({
       <div className="memoryBufferValueSetter">
         <button
           aria-label={deviceT("decreaseMemoryBuffer")}
-          disabled={disabled || valueGb <= 0.5}
-          onClick={() => setValue(valueGb - 0.5)}
+          disabled={disabled || value <= step}
+          onClick={() => setValue(value - step)}
           title={deviceT("decreaseMemoryBuffer")}
           type="button"
         >
@@ -9994,26 +10237,27 @@ function MemoryBufferSizeSetter({
           <input
             aria-label={deviceT("memoryBufferSize")}
             disabled={disabled}
-            min={0.5}
+            min={step}
+            max={maxMb}
             onBlur={commitDraftValue}
             onChange={(event) => setDraftValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") event.currentTarget.blur();
               if (event.key === "Escape") {
-                setDraftValue(String(valueGb));
+                setDraftValue(String(value));
                 event.currentTarget.blur();
               }
             }}
-            step={0.5}
+            step={step}
             type="number"
             value={draftValue}
           />
-          <span>GB</span>
+          <span>{unit === 1024 ? "GB" : "MiB"}</span>
         </label>
         <button
           aria-label={deviceT("increaseMemoryBuffer")}
-          disabled={disabled}
-          onClick={() => setValue(valueGb + 0.5)}
+          disabled={disabled || (maxMb !== undefined && value >= maxMb)}
+          onClick={() => setValue(value + step)}
           title={deviceT("increaseMemoryBuffer")}
           type="button"
         >
@@ -10039,20 +10283,6 @@ function hex16(value: number) {
 
 function hex32(value: number) {
   return `0x${value.toString(16).padStart(8, "0").toUpperCase()}`;
-}
-
-function formatSeconds(value: number) {
-  const absolute = Math.abs(value);
-  if (absolute >= 1) return `${trimNumber(value)} s`;
-  if (absolute >= 1e-3) return `${trimNumber(value * 1e3)} ms`;
-  if (absolute >= 1e-6) return `${trimNumber(value * 1e6)} us`;
-  return `${trimNumber(value * 1e9)} ns`;
-}
-
-function trimNumber(value: number) {
-  if (!Number.isFinite(value)) return "-";
-  if (Number.isInteger(value)) return String(value);
-  return value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
 }
 
 function ThresholdVoltageField({
@@ -10263,11 +10493,15 @@ function TriggerDurationField({ onChange, valueMs }: { onChange: (valueMs: numbe
 }
 
 function RecordingSettingsPanel({
+  disabledReason,
+  remote = false,
   onUpdateSettings,
   onUpdateSession,
   selectedCapabilities,
   session,
 }: {
+  disabledReason?: string;
+  remote?: boolean;
   onUpdateSession: (updater: (session: UiSession) => UiSession) => void;
   onUpdateSettings: (patch: Partial<CaptureSettings>) => void;
   selectedCapabilities: HardwareCaptureCapabilities | null;
@@ -10328,6 +10562,8 @@ function RecordingSettingsPanel({
           {(["FreeRun", "Timer", "Trigger"] as UiRecordingMode[]).map((mode) => (
             <button
               className={session.deviceSettings.captureMode === mode ? "active" : ""}
+              disabled={Boolean(disabledReason)}
+              title={disabledReason}
               key={mode}
               onClick={() => setCaptureMode(mode)}
               type="button"
@@ -10348,6 +10584,7 @@ function RecordingSettingsPanel({
           <label className="stack-field">
             <span>{deviceT("continuousSampleRate")}</span>
             <select
+              disabled={Boolean(disabledReason)}
               value={session.settings.sample_rate_hz}
               onChange={(event) => onUpdateSettings({ sample_rate_hz: Number(event.target.value) })}
             >
@@ -10361,6 +10598,8 @@ function RecordingSettingsPanel({
           <label className="toggle-field panel-toggle">
             <input
               checked={session.deviceSettings.trimAfterCapture}
+              disabled={Boolean(disabledReason)}
+              title={disabledReason}
               onChange={(event) => updateDeviceSettings({ trimAfterCapture: event.target.checked })}
               type="checkbox"
             />
@@ -10378,6 +10617,8 @@ function RecordingSettingsPanel({
           <label className="stack-field">
             <span>{deviceT("stopAfterMs")}</span>
             <input
+              disabled={Boolean(disabledReason)}
+              max={remote ? 60_000 : undefined}
               min={1}
               onChange={(event) => onUpdateSettings({ duration_ms: Number(event.target.value) })}
               type="number"
@@ -10387,6 +10628,7 @@ function RecordingSettingsPanel({
           <label className="stack-field">
             <span>{deviceT("sampleRate")}</span>
             <select
+              disabled={Boolean(disabledReason)}
               value={session.settings.sample_rate_hz}
               onChange={(event) => onUpdateSettings({ sample_rate_hz: Number(event.target.value) })}
             >
@@ -10451,6 +10693,8 @@ function AnalyzerWindowPlaceholder({ window, rowHeight, minWidth, children }: {
 
 function AnalyzersPanel({
   availableAnalyzers,
+  editDisabledReason,
+  remote,
   onAddAnalyzer,
   onDecodeAnalyzer,
   onEditAnalyzer,
@@ -10459,6 +10703,8 @@ function AnalyzersPanel({
   session,
 }: {
   availableAnalyzers: AnalyzerLibraryChoice[];
+  editDisabledReason?: string;
+  remote?: RemoteAnalyzerData;
   onAddAnalyzer: (choiceOrName: AnalyzerLibraryChoice | string, backend?: DecoderBackendKind) => void;
   onDecodeAnalyzer: (analyzerId: string) => void;
   onEditAnalyzer: (analyzerId: string) => void;
@@ -10581,6 +10827,20 @@ function AnalyzersPanel({
   );
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const normalizedSearch = deferredSearchQuery.trim().toLowerCase();
+  const remoteRequests = useMemo(() => {
+    if (!remote || remote.unavailableReason) return null;
+    return session.analyzers.flatMap((analyzer) => {
+      const settings = analyzerDecodeSettings(analyzer, session.analyzers);
+      return settings ? [{ analyzer, request: {
+        analyzer_id: analyzer.id,
+        analyzer_name: analyzer.name,
+        backend: analyzer.decoderBackend,
+        display_radix: analyzer.displayRadix,
+        settings,
+      } }] : [];
+    });
+  }, [Boolean(remote), remote?.unavailableReason, session.analyzers]);
+  const remoteTableRequests = remoteRequests?.filter(({ analyzer }) => analyzer.showInDataTable) ?? [];
   const tableBackendRequests = useMemo(() => {
     if (session.analyzerDataPane !== "table" || normalizedSearch || !session.summary) return [];
     const enabledAnalyzers = session.analyzers.filter(
@@ -10621,7 +10881,8 @@ function AnalyzersPanel({
     session.analyzers,
     session.summary,
   ]);
-  const tableBackendWindowEnabled = tableBackendRequests.length > 0;
+  const tableRequests = remote ? session.analyzerDataPane === "table" && !normalizedSearch ? remoteTableRequests : [] : tableBackendRequests;
+  const tableBackendWindowEnabled = tableRequests.length > 0;
   // JSON strings compare by value: progress-only object replacements must not
   // refetch a page. Capture identity also prevents showing a previous capture's
   // rows when it happens to have the same analyzer settings and frame count.
@@ -10629,10 +10890,11 @@ function AnalyzersPanel({
     session.id,
     session.summary?.metadata.captured_at,
     session.summary?.metadata.sample_count,
+    remote?.key,
   ]);
   const tableBackendRequestKey = JSON.stringify([
     tableCaptureKey,
-    tableBackendRequests.map(({ analyzer, request }) => [
+    tableRequests.map(({ analyzer, request }) => [
       request, analyzer.color, analyzer.decodedFrameCount,
     ]),
   ]);
@@ -10670,16 +10932,17 @@ function AnalyzersPanel({
     });
     return requests.length === enabledAnalyzers.length ? requests : [];
   }, [normalizedSearch, session.analyzerDataPane, session.analyzers, session.summary]);
-  const tableSearchBackendWindowEnabled = tableSearchBackendRequests.length > 0;
+  const searchRequests = remote ? session.analyzerDataPane === "table" && normalizedSearch ? remoteTableRequests : [] : tableSearchBackendRequests;
+  const tableSearchBackendWindowEnabled = searchRequests.length > 0;
   const tableSearchBackendRequestKey = JSON.stringify([
     tableCaptureKey,
     normalizedSearch,
-    tableSearchBackendRequests.map(({ analyzer, request }) => [
+    searchRequests.map(({ analyzer, request }) => [
       request, analyzer.color, analyzer.decodedFrameCount,
     ]),
   ]);
   const tableSearchHydrationRequests = useMemo(() => {
-    if (tableSearchBackendWindowEnabled) return [];
+    if (remote || tableSearchBackendWindowEnabled) return [];
     if (!normalizedSearch || session.analyzerDataPane !== "table" || !session.summary) return [];
     return session.analyzers.flatMap((analyzer) => {
       if (
@@ -10707,6 +10970,7 @@ function AnalyzersPanel({
     session.analyzers,
     session.summary,
     tableSearchBackendWindowEnabled,
+    Boolean(remote),
   ]);
   const filteredTableFrameRefs = useMemo<AnalyzerFrameListRef[] | null>(() => {
     if (session.analyzerDataPane !== "table") return [];
@@ -10762,12 +11026,7 @@ function AnalyzersPanel({
     tableSearchBackendWindow,
     tableSearchBackendWindowMatches,
   ]);
-  // The go-to button owns its own column, placed directly left of the frame
-  // number. It used to be rendered last with no matching column, so it fell into
-  // an implicit auto-sized track whose position moved with the data columns (and
-  // the CSS pinned it to the right edge of the visible area on top of that).
-  const tableGridTemplate = `18px 24px 48px 75px 110px 80px${tableDataColumns.length > 0 ? ` repeat(${tableDataColumns.length}, minmax(75px, 1fr))` : ""}`;
-  const tableMinimumWidth = 331 + tableDataColumns.length * 75;
+  const { minWidth: tableMinimumWidth } = analyzerResultTableLayout(tableDataColumns.length);
   const syncTableVisibleRight = useCallback(() => {
     const table = tableBodyRef.current;
     if (!table) return;
@@ -10828,10 +11087,11 @@ function AnalyzersPanel({
     });
     return requests.length === enabledAnalyzers.length ? requests : [];
   }, [session.analyzerDataPane, session.analyzers, session.summary]);
-  const terminalBackendWindowEnabled = terminalBackendRequests.length > 0;
+  const terminalRequests = remote ? session.analyzerDataPane === "terminal" ? remoteRequests?.filter(({ analyzer }) => analyzer.streamToTerminal) ?? [] : [] : terminalBackendRequests;
+  const terminalBackendWindowEnabled = terminalRequests.length > 0;
   const terminalBackendRequestKey = JSON.stringify([
     tableCaptureKey,
-    terminalBackendRequests.map(({ analyzer, request }) => [
+    terminalRequests.map(({ analyzer, request }) => [
       request, analyzer.color, analyzer.decodedFrameCount,
     ]),
   ]);
@@ -10923,8 +11183,8 @@ function AnalyzersPanel({
 
   // Read request objects through a ref; only semantic keys/ranges schedule IPC.
   // Browsing, searching and terminal output share the same single-flight queue.
-  const tableRequestContext = useRef({ tableBackendRequests, tableSearchBackendRequests, terminalBackendRequests, onUpdateSession });
-  tableRequestContext.current = { tableBackendRequests, tableSearchBackendRequests, terminalBackendRequests, onUpdateSession };
+  const tableRequestContext = useRef({ tableRequests, searchRequests, terminalRequests, onUpdateSession, remote });
+  tableRequestContext.current = { tableRequests, searchRequests, terminalRequests, onUpdateSession, remote };
   useEffect(() => {
     const queue = tableRequestQueue.current;
     const context = tableRequestContext.current;
@@ -10935,7 +11195,7 @@ function AnalyzersPanel({
       queue.clear();
       return;
     }
-    const requests = terminal ? context.terminalBackendRequests : search ? context.tableSearchBackendRequests : context.tableBackendRequests;
+    const requests = terminal ? context.terminalRequests : search ? context.searchRequests : context.tableRequests;
     const key = terminal ? terminalBackendRequestKey : search ? tableSearchBackendRequestKey : tableBackendRequestKey;
     const start = terminal ? terminalWindow.start : tableWindow.start;
     const end = terminal ? terminalWindow.end : tableWindow.end;
@@ -10943,7 +11203,9 @@ function AnalyzersPanel({
     const payload = requests.map(({ request }) => request);
     queue.request({
       key: JSON.stringify([terminal, search, key, start, end]),
-      run: () => search
+      run: () => context.remote
+        ? context.remote.readWindow(requests.map(({ analyzer }) => analyzer), search ? normalizedSearch : "", start, Math.max(start + 1, end))
+        : search
         ? decodeAnalyzerFrameTableSearchWindow(session.id, payload, normalizedSearch, start, end)
         : decodeAnalyzerFrameTableWindow(session.id, payload, start, end),
       accept: (window) => {
@@ -11017,11 +11279,13 @@ function AnalyzersPanel({
 
   async function copyAnalyzerData() {
     if (copyBusy) return;
+    const browser = Boolean(currentRemoteRuntime());
     setCopyBusy(true);
     try {
       const rows: string[] = [];
       let columns = tableDataColumns;
       const appendRow = ({ analyzer, frame, frameNumber }: AnalyzerFrameListRow) => {
+        if (browser && rows.length >= 1000) throw new Error(analyzerT("remote:analysisExportLimit", { count: 1000 }));
         rows.push([
           frameNumber,
           frame.frame_type,
@@ -11034,20 +11298,24 @@ function AnalyzersPanel({
         ].join("\t"));
       };
       if (tableSearchBackendWindowEnabled || (tableBackendWindowEnabled && !filteredTableFrameRefs)) {
-        const requests = tableSearchBackendWindowEnabled ? tableSearchBackendRequests : tableBackendRequests;
+        const requests = tableSearchBackendWindowEnabled ? searchRequests : tableRequests;
         const payload = requests.map(({ request }) => request);
         const analyzerById = new Map(requests.map(({ analyzer }) => [analyzer.id, analyzer]));
         await visitAnalyzerTablePages(
-          (start, end) => tableSearchBackendWindowEnabled
+          (start, end) => remote
+            ? remote.readWindow(requests.map(({ analyzer }) => analyzer), normalizedSearch, start, end)
+            : tableSearchBackendWindowEnabled
             ? decodeAnalyzerFrameTableSearchWindow(session.id, payload, normalizedSearch, start, end)
             : decodeAnalyzerFrameTableWindow(session.id, payload, start, end),
           (page) => {
+            if ((browser || remote) && page.row_count > 1000) throw new Error(analyzerT("remote:analysisExportLimit", { count: 1000 }));
             columns = page.roles;
             for (const row of page.rows) {
               const analyzer = analyzerById.get(row.analyzer_id);
               if (analyzer) appendRow({ analyzer, frame: row.frame, frameIndex: row.frame_index, frameNumber: row.frame_number });
             }
           },
+          browser || remote ? 100 : undefined,
         );
       } else if (filteredTableFrameRefs) {
         analyzerFrameListRowsFromRefs(tableFrameSources, filteredTableFrameRefs).forEach(appendRow);
@@ -11055,7 +11323,12 @@ function AnalyzersPanel({
         forEachAnalyzerFrameListRow(tableFrameSources, appendRow);
       }
       const header = [analyzerT("frame"), analyzerT("type"), analyzerT("start"), analyzerT("duration"), ...columns].join("\t");
-      await navigator.clipboard?.writeText([header, ...rows].join("\n"));
+      const text = [header, ...rows].join("\n");
+      if (browser) {
+        await copyBrowserText(text, `${safeExportFileName(session.name)}-data.tsv`);
+      } else {
+        await navigator.clipboard?.writeText(text);
+      }
     } catch (error) {
       onUpdateSession((current) => ({ ...current, message: String(error) }));
     } finally {
@@ -11065,8 +11338,28 @@ function AnalyzersPanel({
 
   async function exportAnalyzer(analyzerId: string, format: "csv" | "txt") {
     const analyzer = session.analyzers.find((item) => item.id === analyzerId);
-    if (!analyzer || Math.max(analyzer.decodedFrameCount, analyzer.decodedFrames.length) === 0) return;
+    if (!analyzer || (!remote && Math.max(analyzer.decodedFrameCount, analyzer.decodedFrames.length) === 0)) return;
     try {
+      const filename = `${safeExportFileName(session.name || "capture")}-${safeExportFileName(analyzer.name || analyzer.type)}.${format}`;
+      if (currentRemoteRuntime()) {
+        const settings = analyzerDecodeSettings(analyzer, session.analyzers);
+        if (!settings) return;
+        const request = { analyzer_id: analyzer.id, analyzer_name: analyzer.name, backend: analyzer.decoderBackend,
+          settings, display_radix: analyzer.displayRadix };
+        const decodedFrames: DecodedFrame[] = [];
+        await visitAnalyzerTablePages(
+          (start, end) => decodeAnalyzerFrameTableWindow(session.id, [request], start, end),
+          (page) => {
+            if (page.row_count > 1000) throw new Error(analyzerT("remote:analysisExportLimit", { count: 1000 }));
+            decodedFrames.push(...page.rows.map((row) => row.frame));
+          },
+          100,
+        );
+        if (!decodedFrames.length) return;
+        const text = analyzerExportText({ ...analyzer, decodedFrames }, sampleRateHz, format);
+        saveBrowserFile(new Blob([text], { type: "text/plain;charset=utf-8" }), filename);
+        return;
+      }
       let analyzerForExport = analyzer;
       if (!analyzer.decodedFramesComplete) {
         const settings = analyzerDecodeSettings(analyzer, session.analyzers);
@@ -11087,7 +11380,7 @@ function AnalyzersPanel({
         }));
       }
       const path = await saveDialog({
-        defaultPath: `${safeExportFileName(session.name || "capture")}-${safeExportFileName(analyzerForExport.name || analyzerForExport.type)}.${format}`,
+        defaultPath: filename,
         filters: [
           {
             name: format === "csv" ? "CSV" : "Text",
@@ -11137,7 +11430,7 @@ function AnalyzersPanel({
   );
   const analyzerFrameDetailTargetKey =
     highlightedAnalyzerId !== null && highlightedFrameIndex !== null
-      ? analyzerFrameDetailKey(highlightedAnalyzerId, highlightedFrameIndex)
+      ? analyzerFrameDetailKey(highlightedAnalyzerId, highlightedFrameIndex) + (remote?.key ?? "")
       : "";
   const analyzerFrameDetailRequest = useMemo(() => {
     if (
@@ -11145,6 +11438,7 @@ function AnalyzersPanel({
       highlightedFrameIndex === null ||
       analyzerFrameDetailLocal !== null ||
       !session.summary ||
+      remote?.unavailableReason ||
       !analyzerCanRunDecoder(highlightedAnalyzer)
     ) {
       return null;
@@ -11167,6 +11461,7 @@ function AnalyzersPanel({
     highlightedFrameIndex,
     session.analyzers,
     session.summary,
+    remote?.unavailableReason,
   ]);
   const [analyzerFrameDetailBackend, setAnalyzerFrameDetailBackend] = useState<{
     key: string;
@@ -11181,12 +11476,13 @@ function AnalyzersPanel({
     const { analyzer, request } = analyzerFrameDetailRequest;
     const seq = analyzerFrameDetailSeqRef.current + 1;
     analyzerFrameDetailSeqRef.current = seq;
-    void decodeAnalyzerFrameTableWindow(
+    const reader = tableRequestContext.current.remote;
+    void (reader ? reader.readWindow([analyzer], "", highlightedFrameIndex, highlightedFrameIndex + 1) : decodeAnalyzerFrameTableWindow(
       session.id,
       [request],
       highlightedFrameIndex,
       highlightedFrameIndex + 1,
-    )
+    ))
       .then((window) => {
         if (analyzerFrameDetailSeqRef.current !== seq) return;
         const row = window.rows.find(
@@ -11210,6 +11506,7 @@ function AnalyzersPanel({
         setAnalyzerFrameDetailBackend({ detail: null, key: targetKey });
         onUpdateSession((current) => ({ ...current, message: String(error) }));
       });
+    return () => { analyzerFrameDetailSeqRef.current += 1; };
   }, [
     analyzerFrameDetailBackend?.key,
     analyzerFrameDetailRequest,
@@ -11359,16 +11656,20 @@ function AnalyzersPanel({
         <div className="sidebarTitleRow">
           <div className="sidebarTitleText">{analyzerT("analyzers")}</div>
           <button
+            aria-label={analyzerT("remote:addAnalyzer")}
             aria-expanded={selectorOpen}
             aria-haspopup="menu"
             className={`sidebarCircleButton ${selectorOpen ? "active" : ""}`}
             onClick={toggleAnalyzerSelector}
+            disabled={Boolean(editDisabledReason || remote?.addDisabledReason)}
+            title={editDisabledReason ?? remote?.addDisabledReason}
             ref={selectorButtonRef}
             type="button"
           >
             <Plus size={13} />
           </button>
         </div>
+        {(editDisabledReason || remote?.addDisabledReason) && <p className="deviceSettingsModeHint">{editDisabledReason ?? remote?.addDisabledReason}</p>}
         {session.analyzers.some((analyzer) => analyzer.hla) && <button type="button"
           onClick={() => void cancelHlaDecodes().then(() => onUpdateSession((current) => ({ ...current,
             message: "Running HLA decodes cancelled", analyzers: current.analyzers.map((analyzer) => analyzer.hla
@@ -11377,7 +11678,7 @@ function AnalyzersPanel({
           Cancel running HLA decodes
         </button>}
 
-        {selectorOpen && selectorAnchorRect && (
+        {selectorOpen && selectorAnchorRect && !editDisabledReason && (
           <AnalyzerSelectionPopover
             anchorRect={selectorAnchorRect}
             choices={availableAnalyzers}
@@ -11395,6 +11696,7 @@ function AnalyzersPanel({
             {suggestedAnalyzers.map((choice) => (
               <button
                 className="suggestedAnalyzerItem"
+                disabled={Boolean(editDisabledReason || remote?.addDisabledReason || choice.disabledReason)}
                 key={analyzerCatalogChoiceKey(choice)}
                 onClick={() => addAnalyzer(choice)}
                 type="button"
@@ -11415,7 +11717,7 @@ function AnalyzersPanel({
                   {...droppableProvided.droppableProps}
                 >
                   {session.analyzers.map((analyzer, index) => (
-                    <Draggable draggableId={analyzer.id} index={index} key={analyzer.id}>
+                    <Draggable draggableId={analyzer.id} index={index} key={analyzer.id} isDragDisabled={Boolean(editDisabledReason)}>
                       {(draggableProvided, draggableSnapshot) => {
                         const analyzerBusy = analyzer.decodeBusy || analyzer.renderBusy;
                         const analyzerProgress = analyzer.renderBusy
@@ -11500,6 +11802,7 @@ function AnalyzersPanel({
                             </div>
                             {analyzer.hla && !analyzerDecodeSettings(analyzer, session.analyzers) &&
                               <p role="alert">HLA input or settings are invalid. Open settings to select a Saleae Native UART, I2C or SPI input.</p>}
+                            {remote?.errors.get(analyzer.id) && <p role="alert">{remote.errors.get(analyzer.id)}</p>}
                           </div>
                         );
                       }}
@@ -11515,12 +11818,14 @@ function AnalyzersPanel({
           <AnalyzerItemMenu
             anchorRect={activeAnalyzerMenu.anchorRect}
             analyzer={openAnalyzerMenu}
+            editDisabledReason={editDisabledReason}
             canMoveDown={
               session.analyzers.findIndex((candidate) => candidate.id === openAnalyzerMenu.id) <
               session.analyzers.length - 1
             }
             canMoveUp={session.analyzers.findIndex((candidate) => candidate.id === openAnalyzerMenu.id) > 0}
-            canRestart={Boolean(session.summary) && !openAnalyzerMenu.decodeBusy && analyzerCanRunDecoder(openAnalyzerMenu)}
+            canRestart={Boolean(session.summary) && !remote?.unavailableReason && !openAnalyzerMenu.decodeBusy && analyzerCanRunDecoder(openAnalyzerMenu)}
+            canExport={remote ? !remote.unavailableReason && !remote.errors.has(openAnalyzerMenu.id) : undefined}
             onClose={() => setActiveAnalyzerMenu(null)}
             onDelete={() => removeAnalyzer(openAnalyzerMenu.id)}
             onEdit={() => onEditAnalyzer(openAnalyzerMenu.id)}
@@ -11582,6 +11887,7 @@ function AnalyzersPanel({
                   onChange={(event) => setSearchQuery(event.target.value)}
                   placeholder={analyzerT("typeToSearch")}
                   type="search"
+                  maxLength={remote ? 128 : undefined}
                   value={searchQuery}
                 />
               </div>
@@ -11596,22 +11902,10 @@ function AnalyzersPanel({
               </button>
             </div>
             <div className="analyzerFramesList" onScroll={handleTableScroll} ref={tableBodyRef}>
-              <div
-                className="analyzerTableHeader"
-                aria-hidden="true"
-                style={{ gridTemplateColumns: tableGridTemplate, minWidth: tableMinimumWidth }}
-              >
-                <span />
-                <span />
-                <span>#</span>
-                <span>{analyzerT("type")}</span>
-                <span>{analyzerT("start")}</span>
-                <span>{analyzerT("duration")}</span>
-                {tableDataColumns.map((role) => <span key={role}>{role}</span>)}
-              </div>
+              <AnalyzerResultHeader columns={tableDataColumns} />
               {session.analyzers.length === 0 ? (
                 <div className="empty-result">{analyzerT("noAnalyzers")}</div>
-              ) : tableFrameCount === 0 ? (
+              ) : tableFrameCount === 0 && (!remote || (!tableBackendWindowEnabled && !tableSearchBackendWindowEnabled) || (tableBackendWindowKeyMatches && filteredTableFrameCount === 0)) ? (
                 <div className="empty-result">
                   {session.analyzers.some((analyzer) => analyzer.decodeBusy) ? analyzerT("analyzing") : analyzerT("noFrames")}
                 </div>
@@ -11632,54 +11926,23 @@ function AnalyzersPanel({
                     const selected =
                       highlightedFrame?.analyzerId === analyzer.id && highlightedFrame.frameIndex === frameIndex;
                     return (
-                      <div
-                        className={`decode-row ${selected ? "selected" : ""}`}
-                        data-analyzer-frame={`${analyzer.id}:${frameIndex}`}
+                      <AnalyzerResultRow
+                        analyzer={analyzer}
+                        columns={tableDataColumns}
+                        frame={frame}
+                        frameIndex={frameIndex}
+                        frameNumber={frameNumber}
                         key={`${analyzer.id}-${frame.start_sample}-${frameIndex}`}
-                        onClick={() =>
+                        onSelect={() =>
                           onUpdateSession((current) =>
                             highlightAnalyzerFrameInSession(current, analyzer.id, frameIndex),
                           )
                         }
-                        style={{
-                          "--analyzer-color": analyzer.color,
-                          gridTemplateColumns: tableGridTemplate,
-                          minWidth: tableMinimumWidth,
-                        } as CSSProperties}
-                      >
-                      <span className="decodeAnalyzerDot" title={analyzer.name} />
-                      <button
-                        className="analyzerGoToButton"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onGoToAnalyzerFrame(analyzer.id, frameIndex, false, frame);
-                        }}
-                        onDoubleClick={(event) => {
-                          event.stopPropagation();
-                          onGoToAnalyzerFrame(analyzer.id, frameIndex, true, frame);
-                        }}
-                        title={analyzerT("goToDataHint")}
-                        type="button"
-                      >
-                        <SaleaeGoToIcon />
-                      </button>
-                      <span className="analyzerFrameNumber">{frameNumber}</span>
-                      <span className="analyzerDataCell">
-                        <HighlightedAnalyzerText query={deferredSearchQuery} text={frame.frame_type} />
-                      </span>
-                      <span className="analyzerTimeCell">{formatSeconds(frame.start_sample / Math.max(1, sampleRateHz))}</span>
-                      <span className="analyzerTimeCell">
-                        {formatSeconds((frame.end_sample - frame.start_sample) / Math.max(1, sampleRateHz))}
-                      </span>
-                      {tableDataColumns.map((role) => (
-                        <span className="analyzerDataCell" key={role}>
-                          <HighlightedAnalyzerText
-                            query={deferredSearchQuery}
-                            text={formatAnalyzerTableRoleValue(analyzer, frame, role)}
-                          />
-                        </span>
-                      ))}
-                      </div>
+                        onGoTo={(zoom) => onGoToAnalyzerFrame(analyzer.id, frameIndex, zoom, frame)}
+                        query={deferredSearchQuery}
+                        sampleRateHz={sampleRateHz}
+                        selected={selected}
+                      />
                     );
                   })}
                   <div
@@ -11797,6 +12060,8 @@ function AnalyzerItemMenu({
   canMoveDown,
   canMoveUp,
   canRestart,
+  editDisabledReason,
+  canExport = Math.max(analyzer.decodedFrameCount, analyzer.decodedFrames.length) > 0,
   onClose,
   onDelete,
   onEdit,
@@ -11810,6 +12075,8 @@ function AnalyzerItemMenu({
   canMoveDown: boolean;
   canMoveUp: boolean;
   canRestart: boolean;
+  editDisabledReason?: string;
+  canExport?: boolean;
   onClose: () => void;
   onDelete: () => void;
   onEdit: () => void;
@@ -11828,7 +12095,6 @@ function AnalyzerItemMenu({
   const restartTitle = analyzerCanRunDecoder(analyzer)
     ? analyzerT("restartAnalyzer")
     : analyzerT("restartUnavailable");
-  const canExport = Math.max(analyzer.decodedFrameCount, analyzer.decodedFrames.length) > 0;
 
   return createPortal(
     <div className="analyzerFloatingLayer" onPointerDown={onClose} role="presentation">
@@ -11838,7 +12104,7 @@ function AnalyzerItemMenu({
         role="menu"
         style={{ ...position, width }}
       >
-        <button onClick={() => runAction(onEdit)} role="menuitem" type="button">
+        <button disabled={Boolean(editDisabledReason)} title={editDisabledReason} onClick={() => runAction(onEdit)} role="menuitem" type="button">
           <Settings2 size={13} />
           <span>{analyzerT("settingsEllipsis")}</span>
         </button>
@@ -11850,6 +12116,7 @@ function AnalyzerItemMenu({
                 aria-label={analyzerT("colorSwatch", { color })}
                 className={color.toLowerCase() === analyzer.color.toLowerCase() ? "selected" : ""}
                 key={color}
+                disabled={Boolean(editDisabledReason)}
                 onClick={() => runAction(() => onUpdate((item) => ({ ...item, color })))}
                 style={{ "--swatch-color": color } as CSSProperties}
                 type="button"
@@ -11860,7 +12127,7 @@ function AnalyzerItemMenu({
           </div>
         </div>
         <button
-          disabled={!canRestart}
+          disabled={!canRestart || Boolean(editDisabledReason)}
           onClick={() => runAction(onRestart)}
           role="menuitem"
           title={canRestart ? "Restart analyzer" : restartTitle}
@@ -11869,17 +12136,18 @@ function AnalyzerItemMenu({
           <RefreshCw size={13} />
           <span>{analyzerT("restart")}</span>
         </button>
-        <button disabled={!canMoveUp} onClick={() => runAction(() => onMove(-1))} role="menuitem" type="button">
+        <button disabled={!canMoveUp || Boolean(editDisabledReason)} onClick={() => runAction(() => onMove(-1))} role="menuitem" type="button">
           <ChevronUp size={13} />
           <span>{analyzerT("moveUp")}</span>
         </button>
-        <button disabled={!canMoveDown} onClick={() => runAction(() => onMove(1))} role="menuitem" type="button">
+        <button disabled={!canMoveDown || Boolean(editDisabledReason)} onClick={() => runAction(() => onMove(1))} role="menuitem" type="button">
           <ChevronDown size={13} />
           <span>{analyzerT("moveDown")}</span>
         </button>
         <div className="analyzerMenuDivider" role="separator" />
         <button
           aria-checked={analyzer.streamToTerminal}
+          disabled={Boolean(editDisabledReason)}
           onClick={() => runAction(() => onUpdate((item) => ({ ...item, streamToTerminal: !item.streamToTerminal })))}
           role="menuitemcheckbox"
           type="button"
@@ -11889,6 +12157,7 @@ function AnalyzerItemMenu({
         </button>
         <button
           aria-checked={analyzer.showInDataTable}
+          disabled={Boolean(editDisabledReason)}
           onClick={() => runAction(() => onUpdate((item) => ({ ...item, showInDataTable: !item.showInDataTable })))}
           role="menuitemcheckbox"
           type="button"
@@ -11900,6 +12169,7 @@ function AnalyzerItemMenu({
         {DISPLAY_RADIX_OPTIONS.map((radix) => (
           <button
             aria-checked={analyzer.displayRadix === radix}
+            disabled={Boolean(editDisabledReason)}
             key={radix}
             onClick={() => runAction(() => onUpdate((item) => ({ ...item, displayRadix: normalizeAnalyzerDisplayRadix(radix) })))}
             role="menuitemradio"
@@ -11931,7 +12201,7 @@ function AnalyzerItemMenu({
           <span>{analyzerT("exportTxt")}</span>
         </button>
         <div className="analyzerMenuDivider" role="separator" />
-        <button className="danger" onClick={() => runAction(onDelete)} role="menuitem" type="button">
+        <button className="danger" disabled={Boolean(editDisabledReason)} onClick={() => runAction(onDelete)} role="menuitem" type="button">
           <Trash2 size={13} />
           <span>{analyzerT("delete")}</span>
         </button>
@@ -11950,19 +12220,6 @@ function analyzerPhysicalChannelSummary(analyzer: UiAnalyzerInstance, t: TFuncti
 
 function formatAnalyzerFrameLabel(analyzer: UiAnalyzerInstance, frame: DecodedFrame) {
   return formatAnalyzerText(frame.label, analyzer.displayRadix, frame.value);
-}
-
-function formatAnalyzerChannelValue(analyzer: UiAnalyzerInstance, value: DecodedChannelValue) {
-  return formatAnalyzerText(value.label, analyzer.displayRadix, value.value);
-}
-
-function formatAnalyzerTableRoleValue(
-  analyzer: UiAnalyzerInstance,
-  frame: DecodedFrame,
-  role: string,
-) {
-  const value = frame.channel_values.find((item) => item.role === role);
-  return value ? formatAnalyzerChannelValue(analyzer, value) : "";
 }
 
 function analyzerExportText(
@@ -12010,38 +12267,11 @@ function AnalyzerTriggerView({ onUpdateSession, session }: {
   session: UiSession;
 }) {
   return <ProtocolTriggerPanel state={session.analyzerTrigger} analyzers={session.analyzers}
-    settings={settingsFromDeviceSettings(session, session.selectedDevice)} desktop={isTauriRuntime()}
+    settings={settingsFromDeviceSettings(session, session.selectedDevice)} desktop={hasWorkbenchRuntime()}
     disabled={session.busy || session.readOnly}
     onChange={(patch) => onUpdateSession((current) => ({
       ...current, analyzerTrigger: { ...current.analyzerTrigger, ...patch },
     }))} />;
-}
-
-function HighlightedAnalyzerText({ query, text }: { query: string; text: string }) {
-  const normalized = query.trim();
-  if (!normalized) return <>{text}</>;
-  const index = text.toLowerCase().indexOf(normalized.toLowerCase());
-  if (index < 0) return <>{text}</>;
-  return (
-    <>
-      {text.slice(0, index)}
-      <mark>{text.slice(index, index + normalized.length)}</mark>
-      {text.slice(index + normalized.length)}
-    </>
-  );
-}
-
-function SaleaeGoToIcon() {
-  return (
-    <svg aria-hidden="true" height="8" viewBox="0 0 9 8" width="9">
-      <path
-        clipRule="evenodd"
-        d="M8.38251 3.28221L8.75336 2.90909L8.38251 2.53597L5.86198 0L5.11699 0.746248L6.77722 2.41665C5.40072 2.44137 4.30341 2.52756 3.43081 2.68882C2.38124 2.88278 1.60603 3.19407 1.06057 3.68567C0.502764 4.1884 0.24287 4.82691 0.119121 5.54781C-3.76701e-05 6.24197 -1.99676e-05 7.06173 0 7.96527V8H1C1 7.05398 1.00156 6.31786 1.10471 5.71699C1.20478 5.13398 1.39254 4.73268 1.73005 4.4285C2.0799 4.11319 2.64764 3.85048 3.61253 3.67217C4.40473 3.52577 5.4306 3.44213 6.76172 3.41712L5.11699 5.07193L5.86198 5.81818L8.38251 3.28221Z"
-        fill="currentColor"
-        fillRule="evenodd"
-      />
-    </svg>
-  );
 }
 
 function CursorsPanel({
@@ -12152,12 +12382,16 @@ function CursorsPanel({
 
 function MeasurementsPanel({
   onAdd,
+  addDisabledReason,
+  extensionsDisabledReason,
   onOpenExtensions,
   onUpdateSession,
   onViewportChange,
   session,
 }: {
   onAdd: () => void;
+  addDisabledReason?: string;
+  extensionsDisabledReason?: string;
   onOpenExtensions: () => void;
   onUpdateSession: (updater: (session: UiSession) => UiSession) => void;
   onViewportChange: (start: number, samples: number) => void;
@@ -12167,7 +12401,7 @@ function MeasurementsPanel({
   const [addOpen, setAddOpen] = useState(false);
   const [openMenuFor, setOpenMenuFor] = useState<string | null>(null);
   const sampleRateHz = session.summary?.metadata.sample_rate_hz ?? session.settings.sample_rate_hz;
-  const canAdd = Boolean(session.summary) && !session.busy;
+  const canAdd = Boolean(session.summary) && !session.busy && !addDisabledReason;
 
   function updateRange(id: string, patch: Partial<UiRangeMeasurement>) {
     onUpdateSession((current) => ({
@@ -12243,7 +12477,7 @@ function MeasurementsPanel({
             data-help-tooltip={measureT("addMeasurementHint")}
             disabled={!canAdd}
             onClick={() => setAddOpen((open) => !open)}
-            title={canAdd ? measureT("addMeasurement") : measureT("addDisabled")}
+            title={addDisabledReason ?? measureT(canAdd ? "addMeasurement" : "addDisabled")}
             type="button"
           >
             <Plus size={13} />
@@ -12335,7 +12569,7 @@ function MeasurementsPanel({
                   </button>
                   {openMenuFor === range.id && (
                     <div className="rangeItemMenu" onClick={(event) => event.stopPropagation()}>
-                      <button className="purple" onClick={onOpenExtensions} type="button">
+                      <button className="purple" disabled={Boolean(extensionsDisabledReason)} title={extensionsDisabledReason} onClick={onOpenExtensions} type="button">
                         {measureT("findMoreMeasurements")}
                       </button>
                       <button onClick={() => goToRange(range)} type="button">

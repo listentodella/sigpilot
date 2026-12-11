@@ -48,9 +48,19 @@ fn read_bounded(
     Ok(output)
 }
 
-#[cfg(unix)]
 pub fn run(
     path: &Path,
+    root: &Path,
+    input: Vec<u8>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, JobFailure> {
+    run_decoder(path, "--runtime-root", root, input, cancel)
+}
+
+#[cfg(unix)]
+pub fn run_decoder(
+    path: &Path,
+    root_flag: &str,
     root: &Path,
     input: Vec<u8>,
     cancel: &AtomicBool,
@@ -70,7 +80,7 @@ pub fn run(
     }
     let mut command = Command::new(path);
     command
-        .args(["--runtime-root"])
+        .arg(root_flag)
         .arg(root)
         .arg("--decode")
         .stdin(Stdio::piped())
@@ -204,7 +214,7 @@ pub fn run(
 }
 
 #[cfg(not(unix))]
-pub fn run(_: &Path, _: &Path, _: Vec<u8>, _: &AtomicBool) -> Result<Vec<u8>, JobFailure> {
+pub fn run_decoder(_: &Path, _: &str, _: &Path, _: Vec<u8>, _: &AtomicBool) -> Result<Vec<u8>, JobFailure> {
     Err(JobFailure::new(
         "UNSUPPORTED_PLATFORM",
         "isolated decoder resource limits require Unix in this release",

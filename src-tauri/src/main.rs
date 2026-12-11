@@ -647,7 +647,7 @@ impl UiMessage {
         let events = app.state::<AppState>().remote_events.clone();
         match self {
             UiMessage::Progress(progress, memory) => {
-                events.publish(serde_json::json!({"kind":"capture_progress","progress":progress}));
+                events.publish(serde_json::json!({"kind":"capture_progress","session_id":memory.session_id,"progress":progress,"usage":memory.usage}));
                 let _ = app.emit("capture_progress", &progress);
                 let _ = app.emit("capture_memory_updated", &memory);
             }
@@ -656,6 +656,7 @@ impl UiMessage {
                 let _ = app.emit("capture_updated", &event);
             }
             UiMessage::Triggered(event) => {
+                events.publish(serde_json::json!({"kind":"capture_triggered","session_id":event.session_id,"trigger":event.trigger}));
                 let _ = app.emit("capture_triggered", &event);
             }
             UiMessage::Diagnostic(event) => {
@@ -1107,6 +1108,7 @@ async fn start_capture(
                     },
                 );
                 let _ = app.emit("capture_completed", &summary);
+                app_state.remote_events.publish(serde_json::json!({"kind":"capture_finished","session_id":session_id}));
                 Ok(summary)
             }
             Err(error) => {
@@ -1202,6 +1204,7 @@ fn open_capture(
             .workbench
             .restore_annotations(&session_id, &project.session)
             .map_err(to_string)?;
+        state.remote_events.publish(serde_json::json!({"kind":"capture_imported","session_id":session_id}));
         return Ok(OpenCaptureResult {
             summary,
             saleae_session: Some(project.session),
@@ -1218,6 +1221,7 @@ fn open_capture(
         .session(&session_id)?
         .replace_capture(capture)
         .map_err(to_string)?;
+    state.remote_events.publish(serde_json::json!({"kind":"capture_imported","session_id":session_id}));
     Ok(OpenCaptureResult {
         summary,
         saleae_session: None,
@@ -1291,10 +1295,12 @@ async fn trim_capture(
         return Err("delete data interval would remove the entire capture".to_string());
     }
     let workbench = state.workbench.clone();
+    let events = state.remote_events.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (metadata, bytes) = workbench
             .trim_capture(&session_id, start, end)
             .map_err(to_string)?;
+        events.publish(serde_json::json!({"kind":"capture_changed","session_id":session_id}));
         Ok(CaptureSummary { metadata, bytes, protocol_trigger: None })
     })
     .await
@@ -2613,6 +2619,8 @@ fn warm_sigrok_native_catalog_async(delay: Duration) {
 mod file_clipboard;
 mod logging;
 mod mcp;
+#[cfg(target_os = "linux")]
+mod native_select;
 mod remote;
 mod terminal;
 #[cfg(debug_assertions)]
@@ -2667,6 +2675,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "linux")]
+            native_select::set_linux_select_theme,
             remote::remote_setup,
             remote::configure_remote,
             remote::revoke_remote_client,
@@ -2715,6 +2725,7 @@ fn main() {
             sigrok_decoder_catalog,
             release_graph_session,
             mcp::workbench_snapshot,
+            mcp::workbench_set_presentation,
             mcp::workbench_channel_layout,
             mcp::workbench_report_channel_layout,
             mcp::workbench_replace_analyzers,

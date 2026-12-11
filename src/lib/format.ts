@@ -17,6 +17,20 @@ export function formatSamples(samples: number): string {
   return `${samples} S`;
 }
 
+export function formatSeconds(value: number) {
+  const absolute = Math.abs(value);
+  if (absolute >= 1) return `${trimNumber(value)} s`;
+  if (absolute >= 1e-3) return `${trimNumber(value * 1e3)} ms`;
+  if (absolute >= 1e-6) return `${trimNumber(value * 1e6)} us`;
+  return `${trimNumber(value * 1e9)} ns`;
+}
+
+export function trimNumber(value: number) {
+  if (!Number.isFinite(value)) return "-";
+  if (Number.isInteger(value)) return String(value);
+  return value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+}
+
 function trim(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 }

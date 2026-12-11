@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import { currentRemoteRuntime, workbenchRequestId } from "./remoteRuntime";
+import { sessionPath } from "./remote";
 import type { WaveformAnnotation, SessionView, SaleaeAnalyzerMetadata } from "./api";
+import type { PresentationStatus } from "./presentation";
 import { timingMarkerExactColor, type UiTimingMarker, type TimingMarkerColor } from "./timingMarkers.ts";
 
 export interface CaptureRef {
@@ -51,6 +54,7 @@ export interface WorkbenchSnapshot {
   annotations: WorkbenchAnnotation[];
   undo_batch_id?: string | null;
   analyzers?: WorkbenchAnalyzer[];
+  presentation?: PresentationStatus;
 }
 
 export interface WorkbenchAnalyzer {
@@ -108,6 +112,7 @@ export function reportChannelLayout(capture: CaptureRef, layout: ChannelLayout, 
 }
 
 export type WorkbenchEvent =
+  | { kind: "presentation_changed"; capture: CaptureRef }
   | { kind: "channel_layout_requested"; capture: CaptureRef; command: ChannelLayoutCommand }
   | { kind: "results_changed"; capture: CaptureRef; result_revision: string }
   | { kind: "analyzers_changed"; capture: CaptureRef; config_revision: string }
@@ -213,7 +218,7 @@ export function applyWorkbenchResult(snapshot: WorkbenchSnapshot, result: Annota
   const upserts = new Map(result.upserts.map((annotation) => [annotation.id, annotation]));
   const annotations = snapshot.annotations.filter((a) => !deleted.has(a.id) && !upserts.has(a.id)).concat(result.upserts);
   return { ...snapshot, context: { ...snapshot.context, annotation_revision: result.annotation_revision, annotation_count: String(annotations.length) }, annotations,
-    undo_batch_id: result.actor_id === "desktop-user" ? result.batch_id : null };
+    undo_batch_id: result.actor_id === (currentRemoteRuntime()?.connection.client.id ?? "desktop-user") ? result.batch_id : null };
 }
 
 export function workbenchEditToken(snapshot: WorkbenchSnapshot | null): string | undefined {
@@ -221,27 +226,38 @@ export function workbenchEditToken(snapshot: WorkbenchSnapshot | null): string |
 }
 
 export function readWorkbenchSnapshot(sessionId: string): Promise<WorkbenchSnapshot> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.snapshot(sessionId);
   return invoke("workbench_snapshot", { sessionId });
 }
 
 export function replaceWorkbenchAnalyzers(snapshot: WorkbenchSnapshot, analyzers: SaleaeAnalyzerMetadata[]): Promise<{capture: CaptureRef; config_revision: string}> {
   const {session_id, capture_id, data_revision} = snapshot.context;
   if (snapshot.context.config_revision == null) throw new Error("Analyzer configuration snapshot unavailable");
-  return invoke("workbench_replace_analyzers", {request: {capture: {session_id, capture_id, data_revision},
-    expected_config_revision: snapshot.context.config_revision, request_id: crypto.randomUUID(), analyzers}});
+  const request = {capture: {session_id, capture_id, data_revision},
+    expected_config_revision: snapshot.context.config_revision, request_id: workbenchRequestId(), analyzers};
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request(sessionPath(session_id, "analysis/configuration"), request);
+  return invoke("workbench_replace_analyzers", { request });
 }
 
 export function applyWorkbenchAnnotations(snapshot: WorkbenchSnapshot, operations: AnnotationOperation[]): Promise<AnnotationResult> {
   const { session_id, capture_id, data_revision } = snapshot.context;
-  return invoke("workbench_apply_annotations", { request: { capture: { session_id, capture_id, data_revision },
-    expected_annotation_revision: snapshot.context.annotation_revision, request_id: crypto.randomUUID(), preview: false, operations } });
+  const request = { capture: { session_id, capture_id, data_revision },
+    expected_annotation_revision: snapshot.context.annotation_revision, request_id: workbenchRequestId(), preview: false, operations };
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request(sessionPath(session_id, "annotations"), request);
+  return invoke("workbench_apply_annotations", { request });
 }
 
 export function undoWorkbenchAnnotations(snapshot: WorkbenchSnapshot): Promise<AnnotationResult> {
   if (!snapshot.undo_batch_id) throw new Error("UNDO_NOT_FOUND");
   const { session_id, capture_id, data_revision } = snapshot.context;
-  return invoke("workbench_undo_annotations", { request: { capture: { session_id, capture_id, data_revision },
-    expected_annotation_revision: snapshot.context.annotation_revision, batch_id: snapshot.undo_batch_id, request_id: crypto.randomUUID(), preview: false } });
+  const request = { capture: { session_id, capture_id, data_revision },
+    expected_annotation_revision: snapshot.context.annotation_revision, batch_id: snapshot.undo_batch_id, request_id: workbenchRequestId(), preview: false };
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.request(sessionPath(session_id, "undo"), request);
+  return invoke("workbench_undo_annotations", { request });
 }
 
 export function readMcpStatus(): Promise<McpStatus> { return invoke("mcp_status"); }

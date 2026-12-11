@@ -101,6 +101,14 @@ pub fn workbench_snapshot(
 }
 
 #[tauri::command]
+pub fn workbench_set_presentation(
+    request: sigpilot_workbench::presentation::SetPresentationRequest,
+    state: State<'_, AppState>,
+) -> CommandResult<sigpilot_workbench::presentation::PresentationStatus> {
+    state.workbench.set_presentation(request).map_err(to_string)
+}
+
+#[tauri::command]
 pub fn workbench_channel_layout(
     capture: sigpilot_workbench::CaptureRef,
     state: State<'_, AppState>,

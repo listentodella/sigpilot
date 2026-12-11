@@ -19,9 +19,9 @@ impl Default for Events {
 
 impl Events {
     pub fn publish(&self, event: Value) {
-        if serde_json::to_vec(&event).map_or(true, |b| b.len() > 32 * 1024) {
-            return;
-        }
+        let event = if serde_json::to_vec(&event).map_or(true, |b| b.len() > 32 * 1024) {
+            json!({"kind":"resync_required"})
+        } else { event };
         let mut data = self.data.lock().unwrap();
         data.0 = data.0.saturating_add(1);
         let sequence = data.0;

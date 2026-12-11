@@ -55,11 +55,12 @@ export class AnalyzerTableRequestQueue<T> {
 export async function visitAnalyzerTablePages(
   fetch: (start: number, end: number) => Promise<AnalyzerFrameTableWindow>,
   visit: (page: AnalyzerFrameTableWindow) => void,
+  pageSize = ANALYZER_TABLE_PAGE_SIZE,
 ) {
   let start = 0;
   let total: number | null = null;
   do {
-    const page = await fetch(start, Math.min(total ?? Infinity, start + ANALYZER_TABLE_PAGE_SIZE));
+    const page = await fetch(start, Math.min(total ?? Infinity, start + pageSize));
     // Snapshot the count on the first page so an ongoing decode cannot make
     // copying chase a growing tail forever.
     total = Math.min(total ?? page.row_count, page.row_count);

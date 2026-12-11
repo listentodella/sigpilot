@@ -8,6 +8,7 @@ version.workspace = true
 sigpilot-core = { path = "../sigpilot-core", default-features = false }
 sigpilot-workbench = { path = "../sigpilot-workbench" }
 sigpilot-graph = { path = "../sigpilot-graph" }
+sigpilot-waveform = { path = "../sigpilot-waveform" }
 sigpilot-file = { path = "../sigpilot-file" }
 serde.workspace = true
 serde_json.workspace = true

@@ -3,8 +3,6 @@ import { useSessionViewport } from "../lib/useSessionViewport";
 import {
   getHorizontalGraphTicks,
   minimumHorizontalTickSpacingPx,
-  SALEAE_DARK_GRIDLINE_PRIMARY,
-  SALEAE_DARK_GRIDLINE_SECONDARY,
   TimingTick,
 } from "../lib/saleaeTimingDisplay";
 import {
@@ -12,11 +10,13 @@ import {
   SALEAE_ROW_V2_SPACING_PX,
   SALEAE_TIME_RULER_HEIGHT_PX,
 } from "../lib/saleaeChannelLayout";
+import { activeUiTheme, activeWaveformThemeColors, type WaveformThemeColors } from "../lib/themes";
 
 interface TimingDisplayCanvasProps {
   graphWidthPx: number;
   sampleRateHz: number;
   sessionId?: string;
+  themeRevision?: number;
   timeOriginSample?: number;
   viewportSamples: number;
   viewportStart: number;
@@ -30,6 +30,7 @@ export function TimingDisplayCanvas({
   graphWidthPx,
   sampleRateHz,
   sessionId,
+  themeRevision = 0,
   timeOriginSample = 0,
   viewportSamples,
   viewportStart,
@@ -93,7 +94,7 @@ export function TimingDisplayCanvas({
         timeOriginSample,
       );
     }
-  }, [graphWidthPx, sampleRateHz, timeOriginSample, viewport.samples, viewport.start]);
+  }, [graphWidthPx, sampleRateHz, themeRevision, timeOriginSample, viewport.samples, viewport.start]);
 
   return (
     <div className="timingDisplayCanvasHost" ref={hostRef}>
@@ -119,9 +120,10 @@ function drawTimingDisplay(
   const widthCss = width / dpr;
   const heightCss = height / dpr;
   const graphDisplayWidthCss = Math.max(1, widthCss - timingGraphInsetLeftPx);
+  const colors = activeWaveformThemeColors();
 
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#131316";
+  ctx.fillStyle = colors.background;
   ctx.fillRect(0, 0, width, height);
 
   const backgroundGradient = ctx.createLinearGradient(0, 0, 0, 20 * dpr);
@@ -130,7 +132,7 @@ function drawTimingDisplay(
   ctx.fillStyle = backgroundGradient;
   ctx.fillRect(0, 0, width, 20 * dpr);
 
-  ctx.strokeStyle = SALEAE_DARK_GRIDLINE_PRIMARY;
+  ctx.strokeStyle = colors.gridPrimary;
   ctx.lineWidth = Math.max(1, dpr);
   ctx.beginPath();
   ctx.moveTo(0, crisp(height - dpr * 0.5));
@@ -162,8 +164,9 @@ function drawTimingDisplay(
 
   ctx.font = `700 ${11 * dpr}px Roboto, Helvetica, Arial, sans-serif`;
   ctx.textBaseline = "bottom";
-  for (const tick of majorTicks) drawTick(ctx, tick, heightCss, true, timingGraphInsetLeftPx, dpr);
-  for (const tick of minorTicks) drawTick(ctx, tick, heightCss, false, timingGraphInsetLeftPx, dpr);
+  const accent = activeUiTheme().cssVars["--selected-highlight"] ?? colors.cursor;
+  for (const tick of majorTicks) drawTick(ctx, tick, heightCss, true, timingGraphInsetLeftPx, dpr, colors, accent);
+  for (const tick of minorTicks) drawTick(ctx, tick, heightCss, false, timingGraphInsetLeftPx, dpr, colors, accent);
 }
 
 function drawTick(
@@ -173,6 +176,8 @@ function drawTick(
   isMajor: boolean,
   leftInsetCss: number,
   dpr: number,
+  colors: WaveformThemeColors,
+  accent: string,
 ) {
   const yOffset = (isMajor ? heightCss * 0.5 : heightCss - 3) * dpr;
   const x = (leftInsetCss + tick.leftPx) * dpr;
@@ -182,7 +187,7 @@ function drawTick(
     const arrowWidth = 4 * dpr;
     const arrowHeight = 6 * dpr;
     const arrowY = (yOffset - arrowHeight) / 2 + dpr;
-    ctx.fillStyle = "#26a3d9";
+    ctx.fillStyle = accent;
     ctx.beginPath();
     ctx.moveTo(x, arrowY);
     ctx.lineTo(x + arrowWidth, arrowY + arrowHeight / 2);
@@ -191,7 +196,7 @@ function drawTick(
     ctx.fill();
     textX += arrowWidth + 2 * dpr;
   } else {
-    ctx.strokeStyle = isMajor ? SALEAE_DARK_GRIDLINE_PRIMARY : SALEAE_DARK_GRIDLINE_SECONDARY;
+    ctx.strokeStyle = isMajor ? colors.gridPrimary : colors.gridSecondary;
     ctx.lineWidth = Math.max(1, dpr);
     ctx.beginPath();
     ctx.moveTo(crisp(x), yOffset);
@@ -199,7 +204,7 @@ function drawTick(
     ctx.stroke();
   }
 
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = colors.text;
   ctx.fillText(tick.label, textX, yOffset);
 }
 

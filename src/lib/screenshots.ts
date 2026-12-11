@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { writeImage } from "@tauri-apps/plugin-clipboard-manager";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { migrateLegacyKey } from "./legacyStorage.ts";
+import { saveBrowserFile } from "./remoteRuntime";
 
 export type ScreenshotDestination = "File" | "Clipboard";
 
@@ -66,8 +67,12 @@ export function persistScreenshotSettings(settings: ScreenshotSettings) {
 export async function takeScreenshot(options: TakeScreenshotOptions): Promise<TakeScreenshotResult> {
   const canvas = await captureAppCanvas(options.rect);
   if (options.settings.destination === "Clipboard") {
-    await writeCanvasToClipboard(canvas);
-    return { message: "Screenshot copied to clipboard" };
+    try {
+      await writeCanvasToClipboard(canvas);
+      return { message: "Screenshot copied to clipboard" };
+    } catch (error) {
+      if (isTauriRuntime()) throw error;
+    }
   }
 
   const defaultPath = await getNextScreenshotPath(options);
@@ -85,12 +90,7 @@ export async function takeScreenshot(options: TakeScreenshotOptions): Promise<Ta
   if (!isTauriRuntime()) {
     const fileName = basename(defaultPath);
     const blob = await canvasToBlob(canvas, screenshotMimeType(fileName));
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.download = fileName;
-    anchor.href = href;
-    anchor.click();
-    URL.revokeObjectURL(href);
+    saveBrowserFile(blob, fileName);
     return { filePath: fileName, message: `Screenshot saved as ${fileName}` };
   }
 

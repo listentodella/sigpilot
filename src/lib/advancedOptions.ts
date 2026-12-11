@@ -82,6 +82,7 @@ export interface AdvancedDiagnostics {
 
 export interface AdvancedOptionsSource {
   preferences: UiPreferences;
+  showHostLogging?: boolean;
   onChangePreferences: (updater: (current: UiPreferences) => UiPreferences) => void;
   diagnostics?: AdvancedDiagnostics;
   /** Copies the full diagnostics bundle to the clipboard. */
@@ -276,6 +277,7 @@ export function buildAdvancedSections({
   onCopyLogs,
   onSaveLogs,
   preferences,
+  showHostLogging = true,
 }: AdvancedOptionsSource): AdvancedSection[] {
   const setPreference = <K extends keyof UiPreferences>(key: K, value: UiPreferences[K]) =>
     onChangePreferences((current) => ({ ...current, [key]: value }));
@@ -347,7 +349,7 @@ export function buildAdvancedSections({
         },
       ],
     },
-    buildLoggingSection({
+    ...(showHostLogging ? [buildLoggingSection({
       logStatus,
       onClearLogs,
       onCopyLogFiles,
@@ -356,7 +358,7 @@ export function buildAdvancedSections({
       preferences,
       setModuleLevel,
       setPreference,
-    }),
+    })] : []),
     ...(diagnostics ? [buildDiagnosticsSection(diagnostics)] : []),
   ];
 }

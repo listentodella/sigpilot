@@ -153,6 +153,64 @@ pub struct AnalyzerFrameTableWindow {
     pub rows: Vec<AnalyzerFrameTableRow>,
 }
 
+pub struct PreparedAnalyzerFrames {
+    frames: Arc<Vec<DecodedFrame>>,
+    roles: Arc<Vec<String>>,
+}
+
+impl PreparedAnalyzerFrames {
+    pub fn frame_slice(&self, start: usize, end: usize) -> (usize, &[DecodedFrame]) {
+        let count = self.frames.len();
+        let start = start.min(count);
+        (count, &self.frames[start..end.min(count).max(start)])
+    }
+
+    pub fn new(mut frames: Vec<DecodedFrame>) -> Self {
+        normalize_native_decoded_frames(&mut frames);
+        Self {
+            roles: Arc::new(analyzer_frame_roles(&frames)),
+            frames: Arc::new(frames),
+        }
+    }
+
+    pub fn decode_indexed(
+        capture: &SparseCaptureData,
+        settings: &AnalyzerDecodeSettings,
+    ) -> Result<Self> {
+        Ok(Self::new(DigitalGraph::from_sparse_capture(capture)?.decode(settings)?))
+    }
+
+    pub fn allocated_bytes(&self) -> u64 {
+        decoded_frame_vec_allocated_bytes(&self.frames)
+            + self.roles.iter().map(|role| role.capacity() as u64).sum::<u64>()
+    }
+
+    pub fn render_tracks(
+        &self,
+        tracks: &[AnalyzerTrackRequest],
+        waveform: &WaveformRequest,
+    ) -> Result<Vec<AnalyzerTrackWindow>> {
+        render_analyzer_tracks(&self.frames, tracks, waveform)
+    }
+
+    pub fn table_window<'a>(
+        analyzers: impl IntoIterator<Item = (&'a AnalyzerFrameTableRequest, &'a Self)>,
+        query: &str,
+        start: usize,
+        end: usize,
+    ) -> AnalyzerFrameTableWindow {
+        let sources = analyzers
+            .into_iter()
+            .filter_map(|(request, decoded)| {
+                analyzer_frame_table_source_from_frames(
+                    request, decoded.frames.clone(), decoded.roles.clone(), None, None,
+                )
+            })
+            .collect::<Vec<_>>();
+        analyzer_frame_table_search_window_from_sources(&sources, query, start, end)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NativeAnalyzerDecodeProgress {
     pub frame_count: usize,
@@ -1235,6 +1293,11 @@ pub struct GraphSession {
     native_background_cache: Mutex<HashMap<String, NativeBackgroundDecodeState>>,
     analyzer_generation: AtomicU64,
     revision: AtomicU64,
+    viewport: GraphViewport,
+}
+
+#[derive(Debug, Default)]
+pub struct GraphViewport {
     /// Authoritative viewport. `None` until a caller sets one, in which case the
     /// session falls back to fitting the whole capture.
     view: Mutex<Option<SessionView>>,
@@ -1267,9 +1330,7 @@ impl Default for GraphSession {
             native_background_cache: Mutex::new(HashMap::new()),
             analyzer_generation: AtomicU64::new(0),
             revision: AtomicU64::new(0),
-            view: Mutex::new(None),
-            view_animation: Mutex::new(None),
-            view_limits: Mutex::new(ViewLimits::default()),
+            viewport: GraphViewport::default(),
         }
     }
 }
@@ -3306,20 +3367,41 @@ impl GraphSession {
     /// re-clamped and returned, so a capture that grew or a mode that changed
     /// cannot leave a stale view in place.
     pub fn set_view_limits(&self, limits: ViewLimits) -> SessionView {
+        self.viewport.set_view_limits(self.sample_count(), limits)
+    }
+
+    pub fn session_view(&self) -> SessionView {
+        self.viewport.session_view(self.sample_count())
+    }
+
+    pub fn set_session_view(&self, start_sample: f64, samples: f64) -> SessionView {
+        self.viewport.set_session_view(self.sample_count(), start_sample, samples)
+    }
+
+    pub fn apply_view_intent(&self, intent: &ViewIntent) -> SessionView {
+        if !intent.is_passive() {
+            tracing::debug!(target: "sigpilot::graph", session_id = self.instance_id,
+                intent = ?intent, view_before = ?self.session_view(), "applying a view intent");
+        }
+        self.viewport.apply_view_intent(self.sample_count(), intent)
+    }
+}
+
+impl GraphViewport {
+    pub fn set_view_limits(&self, total: u64, limits: ViewLimits) -> SessionView {
         *self.view_limits.lock() = limits;
         // Only re-clamp a viewport that was actually established. Materializing
         // one here would turn "never moved" into "explicitly set" and stop a live
         // session from following the tail.
         let existing = *self.view.lock();
         match existing {
-            Some(view) => self.set_session_view(view.start_sample, view.samples),
-            None => self.session_view(),
+            Some(view) => self.set_session_view(total, view.start_sample, view.samples),
+            None => self.session_view(total),
         }
     }
 
-    fn normalize_view(&self, view: SessionView) -> SessionView {
+    fn normalize_view(&self, total: u64, view: SessionView) -> SessionView {
         let limits = *self.view_limits.lock();
-        let total = self.sample_count();
         // Widen around the requested centre when the caller asked for a finer span
         // than the limit allows. Clamping only the span would leave the anchor free
         // to keep dragging the view sideways while the span no longer changed, so
@@ -3355,8 +3437,7 @@ impl GraphSession {
     /// fixed-width window at the tail; fitting the whole capture instead would
     /// zoom out continuously as samples stream in, which is what made a live
     /// graph unreadable.
-    fn default_view(&self) -> SessionView {
-        let total = self.sample_count();
+    fn default_view(&self, total: u64) -> SessionView {
         let limits = *self.view_limits.lock();
         let samples = default_capture_view_samples(total, limits.sample_rate_hz);
         if limits.live {
@@ -3366,7 +3447,7 @@ impl GraphSession {
         }
     }
 
-    pub fn session_view(&self) -> SessionView {
+    pub fn session_view(&self, total: u64) -> SessionView {
         // Resolve any glide first, then settle or report it. The animation lock
         // is released before the view lock is taken so the two never nest.
         let settled = {
@@ -3374,11 +3455,11 @@ impl GraphSession {
             match animation.as_ref() {
                 None => None,
                 Some(active) => match active.sample() {
-                    Some(sampled) => Some(self.normalize_view(sampled)),
+                    Some(sampled) => Some(self.normalize_view(total, sampled)),
                     None => {
                         let destination = active.to;
                         *animation = None;
-                        Some(self.normalize_view(destination))
+                        Some(self.normalize_view(total, destination))
                     }
                 },
             }
@@ -3387,13 +3468,13 @@ impl GraphSession {
             *self.view.lock() = Some(view);
             return view;
         }
-        self.view.lock().unwrap_or_else(|| self.default_view())
+        self.view.lock().unwrap_or_else(|| self.default_view(total))
     }
 
     /// Establishes a viewport outright, applying the session's clamping.
-    pub fn set_session_view(&self, start_sample: f64, samples: f64) -> SessionView {
+    pub fn set_session_view(&self, total: u64, start_sample: f64, samples: f64) -> SessionView {
         *self.view_animation.lock() = None;
-        let next = self.normalize_view(SessionView::new(start_sample, samples));
+        let next = self.normalize_view(total, SessionView::new(start_sample, samples));
         *self.view.lock() = Some(next);
         next
     }
@@ -3405,22 +3486,10 @@ impl GraphSession {
     /// retargeting mid-flight does not snap back to the original start. Any other
     /// intent cancels a glide, which is what makes a wheel tick interrupt a
     /// toolbar zoom instead of fighting it.
-    pub fn apply_view_intent(&self, intent: &ViewIntent) -> SessionView {
+    pub fn apply_view_intent(&self, total: u64, intent: &ViewIntent) -> SessionView {
         if intent.is_passive() {
-            return self.session_view();
+            return self.session_view(total);
         }
-
-        // Every non-passive intent is a real user gesture, so this is where the
-        // "the graph did not move" reports get answered: the requested numbers
-        // are recorded *before* normalization, because the clamp is exactly what
-        // makes a request and its effect differ.
-        tracing::debug!(
-            target: "sigpilot::graph",
-            session_id = self.instance_id,
-            intent = ?intent,
-            view_before = ?self.session_view(),
-            "applying a view intent"
-        );
 
         // Hold a zoom-in at the finest span worth showing by clamping the *factor*,
         // not the resulting span.
@@ -3446,7 +3515,7 @@ impl GraphSession {
                 anchor_ratio,
                 duration_ms,
             } if factor < 1.0 => {
-                let current = self.session_view();
+                let current = self.session_view(total);
                 let sample_rate_hz = self.view_limits.lock().sample_rate_hz;
                 let floor = minimum_view_samples(sample_rate_hz) / current.samples.max(1.0);
                 clamped = ViewIntent::Zoom {
@@ -3461,8 +3530,8 @@ impl GraphSession {
                 anchor_ratio,
                 duration_ms,
             } if factor > 1.0 => {
-                let current = self.session_view();
-                let ceiling = maximum_view_samples(self.sample_count(), &self.view_limits.lock());
+                let current = self.session_view(total);
+                let ceiling = maximum_view_samples(total, &self.view_limits.lock());
                 // `max(1.0)` keeps this a zoom-out when the current span is already
                 // at or past the ceiling: the factor settles at 1.0, the anchor
                 // arithmetic becomes an identity, and the view holds still while
@@ -3491,8 +3560,8 @@ impl GraphSession {
             _ => 0.0,
         };
         if gesture_duration_ms > 0.0 {
-            let from = self.session_view();
-            let to = self.normalize_view(intent.apply(from));
+            let from = self.session_view(total);
+            let to = self.normalize_view(total, intent.apply(from));
             let duration = Duration::from_secs_f64((gesture_duration_ms / 1_000.0).min(60.0));
             *self.view_animation.lock() = Some(ViewAnimation::new(from, to, duration));
             return from;
@@ -3504,8 +3573,8 @@ impl GraphSession {
             duration_ms,
         } = *intent
         {
-            let from = self.session_view();
-            let to = self.normalize_view(SessionView::new(start_sample, samples));
+            let from = self.session_view(total);
+            let to = self.normalize_view(total, SessionView::new(start_sample, samples));
             let duration = Duration::from_secs_f64((duration_ms.max(0.0) / 1_000.0).min(60.0));
             if duration.is_zero() {
                 *self.view.lock() = Some(to);
@@ -3516,13 +3585,20 @@ impl GraphSession {
             return from;
         }
         *self.view_animation.lock() = None;
-        let current = self.view.lock().unwrap_or_else(|| self.default_view());
-        let next = self.normalize_view(intent.apply(current));
+        let current = self.view.lock().unwrap_or_else(|| self.default_view(total));
+        let next = self.normalize_view(total, intent.apply(current));
         *self.view.lock() = Some(next);
         next
     }
 
+}
+
+impl GraphSession {
     pub fn render_frame(&self, request: &GraphFrameRequest) -> Result<GraphFrameResponse> {
+        self.render_frame_with_viewport(request, &self.viewport)
+    }
+
+    pub fn render_frame_with_viewport(&self, request: &GraphFrameRequest, viewport: &GraphViewport) -> Result<GraphFrameResponse> {
         let total_started = Instant::now();
         // A request that carries a gesture hands the range to the backend; the
         // caller's `waveform` then only supplies resolution and channel
@@ -3530,11 +3606,12 @@ impl GraphSession {
         // callers are unaffected.
         let (data_view, waveform) = match &request.view {
             Some(intent) => {
-                self.apply_view_intent(intent);
+                let total = self.sample_count();
+                viewport.apply_view_intent(total, intent);
                 // Read the view *after* applying, so an in-flight glide is
                 // sampled at the moment this frame is built.
-                let data_view = self.session_view();
-                let (start_sample, sample_count) = data_view.sample_window(self.sample_count());
+                let data_view = viewport.session_view(total);
+                let (start_sample, sample_count) = data_view.sample_window(total);
                 // A DataLimited viewport is wider than the capture, so the data
                 // fills only part of the canvas. `pixels` is a canvas-pixel
                 // budget, and spending all of it on the data gives the raster
@@ -3622,7 +3699,7 @@ impl GraphSession {
         // being built, `view` now leads `data_view` and the frontend stretches
         // the difference instead of waiting for another round trip.
         let view = if request.view.is_some() {
-            self.session_view()
+            viewport.session_view(self.sample_count())
         } else {
             data_view
         };

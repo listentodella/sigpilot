@@ -39,6 +39,8 @@ type PlacementUpdater = (
 interface TimingMarkersOverlayProps {
   editToken?: string;
   busy?: boolean;
+  readOnlyReason?: string;
+  snapToHost?: boolean;
   markers: UiTimingMarker[];
   onChangeMarkers: MarkerUpdater;
   onChangePlacement: PlacementUpdater;
@@ -85,6 +87,8 @@ interface GraphContextMenuState {
 export function TimingMarkersOverlay({
   editToken,
   busy = false,
+  readOnlyReason,
+  snapToHost = true,
   markers,
   onChangeMarkers,
   onChangePlacement,
@@ -211,7 +215,8 @@ export function TimingMarkersOverlay({
   }
 
   function clientXToSample(clientX: number, clientY?: number, snappingEnabled = true) {
-    return resolvePointerSample(clientX, clientY, snappingEnabled)?.sample ?? 0;
+    const sample = resolvePointerSample(clientX, clientY, snappingEnabled)?.sample ?? 0;
+    return Math.max(0, Math.min(placementContextRef.current.totalSamples - 1, Math.round(sample)));
   }
 
   function queuePreviewSample(sample: number) {
@@ -229,6 +234,7 @@ export function TimingMarkersOverlay({
   }
 
   function openEditPopup(id: string, itemType: TimingMarkerItemType) {
+    if (readOnlyReason) return;
     onChangeMarkers((current) =>
       current.map((marker) => ({
         ...marker,
@@ -269,7 +275,7 @@ export function TimingMarkersOverlay({
     event: ReactPointerEvent<HTMLDivElement>,
   ) {
     const marker = markers.find((m) => m.id === id);
-    if (event.button !== 0 || placement || busy || !marker || marker.isCaptureTrigger) return;
+    if (event.button !== 0 || placement || busy || readOnlyReason || !marker || marker.isCaptureTrigger) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -323,6 +329,7 @@ export function TimingMarkersOverlay({
   }
 
   function requestExactPlacementSnap(clientX: number, clientY: number) {
+    if (!snapToHost) return;
     const context = placementContextRef.current;
     if (context.viewportInteracting || !context.tile) return;
     const pointer = resolvePointerSample(clientX, clientY, false);
@@ -696,6 +703,7 @@ export function TimingMarkersOverlay({
             canCreatePair={marker.type === "single" && markers.filter((item) => item.type === "single" && item.selected).length === 2}
             className="timingMarkerGraphMenu"
             marker={marker}
+            readOnlyReason={readOnlyReason}
             onCreatePair={createPairFromSelectedGraphMarkers}
             onDelete={() => {
               onChangeMarkers((current) => current.filter((item) => item.id !== marker.id || item.isCaptureTrigger));
@@ -725,7 +733,7 @@ export function TimingMarkersOverlay({
         );
       })()}
 
-      {popupMarker && popupItemType && popupSample !== undefined && (
+      {!readOnlyReason && popupMarker && popupItemType && popupSample !== undefined && (
         <TimingMarkerEditPopup
           key={popupMarker.id}
           editToken={editToken}
@@ -992,6 +1000,7 @@ interface TimingMarkersPanelProps {
   editToken?: string;
   canUndo?: boolean;
   onUndo?: () => void;
+  readOnlyReason?: string;
   busy: boolean;
   hasCapture: boolean;
   markers: UiTimingMarker[];
@@ -1011,6 +1020,7 @@ export function TimingMarkersPanel({
   editToken,
   canUndo = false,
   onUndo,
+  readOnlyReason,
   busy,
   hasCapture,
   markers,
@@ -1041,7 +1051,7 @@ export function TimingMarkersPanel({
 
   function startPlacement(type: "pair" | "single") {
     setAddOpen(false);
-    if (!hasCapture || busy || placementActive) return;
+    if (!hasCapture || busy || readOnlyReason || placementActive) return;
     if (type === "pair") onAddMarkerPair();
     else onAddSingleMarker();
   }
@@ -1141,9 +1151,9 @@ export function TimingMarkersPanel({
             <button
               aria-label={measureT("undoAnnotations")}
               className="sidebarCircleButton"
-              disabled={busy || !canUndo}
+              disabled={busy || Boolean(readOnlyReason) || !canUndo}
               onClick={onUndo}
-              title={measureT("undoAnnotations")}
+              title={readOnlyReason ?? measureT("undoAnnotations")}
               type="button"
             >
               <Undo2 aria-hidden="true" size={14} />
@@ -1152,7 +1162,8 @@ export function TimingMarkersPanel({
           <button
             aria-label={measureT("addTimingMarker")}
             className={`sidebarCircleButton ${addOpen ? "active" : ""}`}
-            disabled={!hasCapture || busy || placementActive}
+            disabled={!hasCapture || busy || Boolean(readOnlyReason) || placementActive}
+            title={readOnlyReason}
             onClick={() => setAddOpen((open) => !open)}
             type="button"
           >
@@ -1191,7 +1202,7 @@ export function TimingMarkersPanel({
                 itemType="root"
                 marker={marker}
                 menuOpen={menuMarkerId === marker.id}
-                onEdit={() => {
+                onEdit={readOnlyReason ? undefined : () => {
                   setMenuMarkerId(null);
                   setEditMarkerId(marker.id);
                 }}
@@ -1208,6 +1219,7 @@ export function TimingMarkersPanel({
                 <TimingMarkerItemMenu
                   canCreatePair={marker.type === "single" && markers.filter((item) => item.type === "single" && item.selected).length === 2}
                   marker={marker}
+                  readOnlyReason={readOnlyReason}
                   onCreatePair={createPairFromSelected}
                   onDelete={() => marker.isCaptureTrigger ? undefined : deleteMarker(marker.id)}
                   onDeleteAll={() => {
@@ -1256,7 +1268,7 @@ export function TimingMarkersPanel({
         </div>
       )}
 
-      {editMarker && (
+      {!readOnlyReason && editMarker && (
         <TimingMarkerEditPopup
           key={editMarker.id}
           editToken={editToken}
@@ -1392,6 +1404,7 @@ function TimingMarkerItemMenu({
   canCreatePair,
   className = "",
   marker,
+  readOnlyReason,
   onCreatePair,
   onDelete,
   onDeleteAll,
@@ -1406,6 +1419,7 @@ function TimingMarkerItemMenu({
   canCreatePair: boolean;
   className?: string;
   marker: UiTimingMarker;
+  readOnlyReason?: string;
   onCreatePair: () => void;
   onDelete: () => void;
   onDeleteAll: () => void;
@@ -1425,15 +1439,15 @@ function TimingMarkerItemMenu({
       data-timing-marker-menu="true"
       style={style}
     >
-      {canCreatePair && <button onClick={onCreatePair} type="button">{measureT("menuCreatePair")}</button>}
+      {canCreatePair && <button disabled={Boolean(readOnlyReason)} title={readOnlyReason} onClick={onCreatePair} type="button">{measureT("menuCreatePair")}</button>}
       {canCreatePair && <div className="timingMarkerMenuSeparator" />}
-      {!marker.isCaptureTrigger && <button onClick={onEdit} type="button">{measureT("menuEdit")}</button>}
+      {!marker.isCaptureTrigger && <button disabled={Boolean(readOnlyReason)} title={readOnlyReason} onClick={onEdit} type="button">{measureT("menuEdit")}</button>}
       <div className="timingMarkerMenuSeparator" />
       <button onClick={onGoTo} type="button">
         {marker.type === "pair" ? measureT("menuGoToPair") : measureT("menuGoToMarker")}
       </button>
       {marker.type === "pair" && <button onClick={onZoom} type="button">{measureT("menuZoomOnPair")}</button>}
-      {marker.type === "pair" && <button onClick={onUngroup} type="button">{measureT("menuUngroupPair")}</button>}
+      {marker.type === "pair" && <button disabled={Boolean(readOnlyReason)} title={readOnlyReason} onClick={onUngroup} type="button">{measureT("menuUngroupPair")}</button>}
       {showSetAsT0 && (
         <button onClick={() => onNotify(measureT("setAsT0Notice"))} type="button">
           {measureT("setAsT0")}
@@ -1444,8 +1458,8 @@ function TimingMarkerItemMenu({
         {marker.type === "pair" ? measureT("deleteDataOutsidePair") : measureT("deleteData")}
       </button>
       <div className="timingMarkerMenuSeparator" />
-      {!marker.isCaptureTrigger && <button onClick={onDelete} type="button">{measureT("delete")}</button>}
-      <button onClick={onDeleteAll} type="button">{measureT("deleteAll")}</button>
+      {!marker.isCaptureTrigger && <button disabled={Boolean(readOnlyReason)} title={readOnlyReason} onClick={onDelete} type="button">{measureT("delete")}</button>}
+      <button disabled={Boolean(readOnlyReason)} title={readOnlyReason} onClick={onDeleteAll} type="button">{measureT("deleteAll")}</button>
     </div>
   );
 }

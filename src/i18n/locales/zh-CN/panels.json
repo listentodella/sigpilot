@@ -7,6 +7,7 @@
   "disabledCursors": "游标仅适用于 Logic Pro / MSO 会话",
   "disabledNoSession": "请先新建或打开一个会话",
   "disabledRecordingSettings": "采集设置仅适用于 Logic Pro / MSO 会话",
+  "disabledRemoteHostOnly": "仅可在主机桌面端操作",
   "extensions": "扩展",
   "measurements": "测量",
   "notes": "备注",
