@@ -159,6 +159,12 @@ impl Default for HardwareTriggerRegistry {
                 "crates/sigpilot-core/src/kingst_la2016.rs",
             ),
             (
+                "saleae-logic-pro-no-trigger-v1",
+                "saleae-logic-pro",
+                "Saleae Logic Pro 16 current capture path",
+                "crates/sigpilot-core/src/saleae_logic_pro.rs",
+            ),
+            (
                 "fake-no-trigger-v1",
                 "fake",
                 "SigPilot Demo Source",
@@ -624,12 +630,16 @@ mod tests {
     fn catalog_is_offline_unique_and_does_not_invent_trigger_support_for_other_drivers() {
         let mut registry = HardwareTriggerRegistry::default();
         let catalog = registry.catalog();
-        assert_eq!(catalog.len(), 12);
+        assert_eq!(catalog.len(), 13);
         assert!(catalog
             .iter()
             .all(|d| d["hardware_verified"] == false && d["offline_profile"] == true));
         assert!(registry.register(Arc::new(compiler(None))).is_err());
-        for id in ["kingst-la2016-no-trigger-v1", "fake-no-trigger-v1"] {
+        for id in [
+            "kingst-la2016-no-trigger-v1",
+            "saleae-logic-pro-no-trigger-v1",
+            "fake-no-trigger-v1",
+        ] {
             let c = registry.get(id).unwrap();
             let mut t = target(&compiler(None));
             t.profile_id = id.into();

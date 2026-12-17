@@ -329,6 +329,10 @@ async fn configure_pwm(
         tracing::warn!(target: "sigpilot::device", device_id, "PWM requested for a Kingst device, which does not implement it");
         return Err("PWM output is not implemented for Kingst LA series devices".to_string());
     }
+    if sigpilot_core::saleae_logic_pro::owns(&device_id) {
+        tracing::warn!(target: "sigpilot::device", device_id, "PWM requested for a Saleae Logic Pro device, which has no PWM output");
+        return Err("PWM output is not supported on Saleae Logic Pro devices".to_string());
+    }
 
     tracing::debug!(target: "sigpilot::device", device_id, frequency_hz = settings.frequency_hz, "configure_pwm");
 
@@ -800,9 +804,11 @@ async fn start_capture(
         } else { None };
         let buffer_limit = Arc::new(AtomicBool::new(false));
         let progress_buffer_limit = buffer_limit.clone();
-        // Kingst reports bytes_expected == bytes_read for every live update;
-        // only its memory budget can identify a capacity stop here.
-        let progress_has_sample_limit = !sigpilot_core::kingst_la2016::owns(&settings.device_id);
+        // Kingst (and Saleae in Stream mode) report bytes_expected == bytes_read
+        // for every live update; only the memory budget identifies a capacity stop.
+        let progress_has_sample_limit = !sigpilot_core::kingst_la2016::owns(&settings.device_id)
+            && !(sigpilot_core::saleae_logic_pro::owns(&settings.device_id)
+                && matches!(settings.mode, sigpilot_core::CaptureMode::Stream));
         let publisher = UiPublisher::new(app.clone());
         let progress_app = publisher.clone();
         let progress_graph = graph.clone();
@@ -861,6 +867,7 @@ async fn start_capture(
         // only got the samples when `finish_capture` replaced the capture.
         let use_packed_graph = settings.device_id != FakeBackend::DEVICE_ID
             && !sigpilot_core::kingst_la2016::owns(&settings.device_id)
+            && !sigpilot_core::saleae_logic_pro::owns(&settings.device_id)
             && settings.decode_cross;
         let started_graph = graph.clone();
         let started_error = graph_error.clone();
@@ -993,6 +1000,8 @@ async fn start_capture(
             "demo"
         } else if sigpilot_core::kingst_la2016::owns(&settings.device_id) {
             "kingst"
+        } else if sigpilot_core::saleae_logic_pro::owns(&settings.device_id) {
+            "saleae"
         } else {
             "pxlogic"
         };
@@ -1017,6 +1026,23 @@ async fn start_capture(
                 // in one piece at the end. `capture` calls `started` itself,
                 // before any data exists.
                 sigpilot_core::kingst_la2016::capture(
+                    &settings.device_id,
+                    &settings,
+                    &cancel,
+                    &mut started,
+                    &mut samples,
+                    &mut diagnostics,
+                    &mut progress,
+                )
+            }
+            #[cfg(not(feature = "rusb-transport"))]
+            {
+                Err(sigpilot_core::CoreError::UnsupportedDevice)
+            }
+        } else if sigpilot_core::saleae_logic_pro::owns(&settings.device_id) {
+            #[cfg(feature = "rusb-transport")]
+            {
+                sigpilot_core::saleae_logic_pro::capture(
                     &settings.device_id,
                     &settings,
                     &cancel,

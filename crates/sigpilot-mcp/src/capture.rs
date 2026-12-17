@@ -577,10 +577,13 @@ fn validate(
         sigpilot_core::capture_profile_from_settings(&settings, channels)
             .map_err(|e| invalid(&e.to_string()))?;
     }
-    // Kingst returns all physical channels even for a narrow enabled subset;
-    // use device width for the preflight to avoid underestimating buffer mode.
+    // Kingst and Saleae return all physical channels (unitsize = 2) even for a
+    // narrow enabled subset; use device width for the preflight to avoid
+    // underestimating buffer mode.
     let width = sigpilot_core::unitsize_for_channel_count(
-        if request.device_id.starts_with("usb-kingst:") {
+        if request.device_id.starts_with("usb-kingst:")
+            || request.device_id.starts_with("usb-saleae:")
+        {
             caps.max_channels
         } else {
             channels

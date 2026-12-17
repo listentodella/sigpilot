@@ -1,0 +1,2 @@
+# Saleae logic analyzers, including bootloader and runtime USB identities.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="21a9", MODE="0660", GROUP="plugdev", TAG+="uaccess"

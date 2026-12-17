@@ -69,7 +69,7 @@ export function buildProtocolTrigger(
   const decoder = analyzer ? protocolTriggerDecoder(analyzer) : null;
   if (!decoder) fail("select");
   if (settings.mode !== "Stream") fail("stream");
-  if (!settings.decode_cross && settings.device_id !== "fake:sigpilot-demo" && !settings.device_id.startsWith("usb-kingst:")) fail("rawFormat");
+  if (!settings.decode_cross && settings.device_id !== "fake:sigpilot-demo" && !settings.device_id.startsWith("usb-kingst:") && !settings.device_id.startsWith("usb-saleae:")) fail("rawFormat");
   if (settings.trigger_enabled || settings.external_trigger_mode !== "Close" || settings.trigger_out_enabled) fail("hardware");
   if (![state.preTriggerMs, state.postTriggerMs, state.maxWaitMs].every(Number.isSafeInteger) ||
       state.preTriggerMs < 0 || state.postTriggerMs < 0 || state.maxWaitMs < 1 ||

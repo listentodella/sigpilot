@@ -218,7 +218,9 @@ pub fn validate_request(
     }
     let emits_interleaved = settings.device_id == crate::FakeBackend::DEVICE_ID;
     #[cfg(feature = "rusb-transport")]
-    let emits_interleaved = emits_interleaved || crate::kingst_la2016::owns(&settings.device_id);
+    let emits_interleaved = emits_interleaved
+        || crate::kingst_la2016::owns(&settings.device_id)
+        || crate::saleae_logic_pro::owns(&settings.device_id);
     if !emits_interleaved && !settings.decode_cross {
         return Err(
             "Protocol trigger requires decoded samples; enable PXLogic cross-lane decoding".into(),

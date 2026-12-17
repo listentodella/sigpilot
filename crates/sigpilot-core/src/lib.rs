@@ -24,6 +24,8 @@ pub mod transport;
 pub mod kingst_la2016;
 #[cfg(feature = "rusb-transport")]
 pub mod rusb_backend;
+#[cfg(feature = "rusb-transport")]
+pub mod saleae_logic_pro;
 
 pub use capture::{
     align_cross_sample_count, build_capture_register_script,

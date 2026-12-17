@@ -193,6 +193,8 @@ impl DeviceRegistry {
             Arc::new(crate::rusb_backend::PxlogicDriver::new()),
             #[cfg(feature = "rusb-transport")]
             Arc::new(crate::kingst_la2016::KingstLa2016Driver::new()),
+            #[cfg(feature = "rusb-transport")]
+            Arc::new(crate::saleae_logic_pro::SaleaeLogicProDriver::new()),
         ];
         Self { drivers }
     }
