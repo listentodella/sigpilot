@@ -1,0 +1,679 @@
+{
+  "logic_version": "2.4.51",
+  "platform": "linux-x64",
+  "source_url": "https://downloads2.saleae.com/logic2/Logic-2.4.51-linux-x64.AppImage",
+  "appimage_sha256": "7b70e349ed636146bd4877863e20ed9bc28c4d3c96b2e23d2ee55264ee379c4c",
+  "library_sha256": "8bcfaa6dd94fb718c0cd0fe2e72c136775d2cfaa8cbe64e69bc53c480e645407",
+  "excluded_categories": [
+    "mso",
+    "mso-smart-cable"
+  ],
+  "total_resources": 31,
+  "total_bytes": 8483311,
+  "categories": {
+    "logic-original": [
+      "logic-original/saleae-logic-fx2.ihx"
+    ],
+    "logic16": [
+      "logic16/saleae-logic16-fx2.ihx",
+      "logic16/saleae-logic16-fpga-1v8.bitstream",
+      "logic16/saleae-logic16-fpga-3v3.bitstream"
+    ],
+    "logic4": [
+      "logic4/saleae-logic4-fx2.ihx"
+    ],
+    "logic8": [
+      "logic8/saleae-logic8-fx2.ihx",
+      "logic8/saleae-logic8-fpga-xilinx-rev0.bitstream",
+      "logic8/saleae-logic8-fpga-xilinx-rev1-7.bitstream",
+      "logic8/saleae-logic8-fpga-xilinx-rev3-8.bitstream",
+      "logic8/saleae-logic8-fpga-lattice-rev4.bitstream",
+      "logic8/saleae-logic8-fpga-lattice-rev5-6.bitstream",
+      "logic8/saleae-logic8-fpga-lattice-rev9-12.bitstream",
+      "logic8/saleae-logic8-fpga-lattice-rev11.bitstream"
+    ],
+    "logic-pro-8": [
+      "logic-pro-8/saleae-logicpro8-fx3.img",
+      "logic-pro-8/saleae-logicpro8-fpga-xilinx-rev0.bitstream",
+      "logic-pro-8/saleae-logicpro8-fpga-xilinx-rev1-7.bitstream",
+      "logic-pro-8/saleae-logicpro8-fpga-xilinx-rev3.bitstream",
+      "logic-pro-8/saleae-logicpro8-fpga-lattice-rev4.bitstream",
+      "logic-pro-8/saleae-logicpro8-fpga-lattice-rev5-6.bitstream",
+      "logic-pro-8/saleae-logicpro8-fpga-lattice-rev11.bitstream",
+      "logic-pro-8/saleae-logicpro8-fpga-lattice-rev12.bitstream"
+    ],
+    "logic-pro-16": [
+      "logic-pro-16/saleae-logicpro16-fx3.img",
+      "logic-pro-16/saleae-logicpro16-fpga-xilinx-rev0.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-xilinx-rev1.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-xilinx-rev3.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-00.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-01.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-02.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-03.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-04.bitstream",
+      "logic-pro-16/saleae-logicpro16-fpga-05.bitstream"
+    ]
+  },
+  "resources": [
+    {
+      "category": "logic-original",
+      "file": "logic-original/saleae-logic-fx2.ihx",
+      "filename": "saleae-logic-fx2.ihx",
+      "kind": "fx2",
+      "model": "Logic (Original)",
+      "bytes": 16397,
+      "sha256": "6410ba80c2284d7d5cb0a2a27bbaf8cd0339097b74ea40cd2e46f36bd1f31dd3",
+      "descriptor_virtual_address": "0x3d66bc0",
+      "source_file_offset": "0x36d400",
+      "device_type": 0,
+      "usb_vid_pid": "0925:3881",
+      "format": "intel_hex",
+      "records": 438,
+      "ram_footprint_bytes": 5565,
+      "checksum_valid": true
+    },
+    {
+      "category": "logic16",
+      "file": "logic16/saleae-logic16-fx2.ihx",
+      "filename": "saleae-logic16-fx2.ihx",
+      "kind": "fx2",
+      "model": "Logic 16",
+      "bytes": 15581,
+      "sha256": "0d16a4b05f85b65ed0066647eb7bf7dc33f588f73ed3ddb4c7fca60c8c6f5b92",
+      "descriptor_virtual_address": "0x3d66bc8",
+      "source_file_offset": "0x3a07f2",
+      "device_type": 1,
+      "usb_vid_pid": "21a9:1001",
+      "format": "intel_hex",
+      "records": 428,
+      "ram_footprint_bytes": 5217,
+      "checksum_valid": true
+    },
+    {
+      "category": "logic16",
+      "file": "logic16/saleae-logic16-fpga-1v8.bitstream",
+      "filename": "saleae-logic16-fpga-1v8.bitstream",
+      "kind": "fpga",
+      "model": "Logic 16",
+      "bytes": 149516,
+      "sha256": "ad86c11965ee55f6705ad7ac6a5d7b57bad3a2a5d815633f5ded2e2fa553000f",
+      "descriptor_virtual_address": "0x3cf07a0",
+      "source_file_offset": "0x19d90e0",
+      "fpga_family": "xilinx_spartan3a",
+      "voltage_mode": "low (1.8V)",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic16",
+      "file": "logic16/saleae-logic16-fpga-3v3.bitstream",
+      "filename": "saleae-logic16-fpga-3v3.bitstream",
+      "kind": "fpga",
+      "model": "Logic 16",
+      "bytes": 149516,
+      "sha256": "0748da041cf56d2dba1165e1a2718f46f0525428c118f100f50905c9e0c9d7ac",
+      "descriptor_virtual_address": "0x3cf07b0",
+      "source_file_offset": "0x19fd8f0",
+      "fpga_family": "xilinx_spartan3a",
+      "voltage_mode": "high (3.3V)",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic4",
+      "file": "logic4/saleae-logic4-fx2.ihx",
+      "filename": "saleae-logic4-fx2.ihx",
+      "kind": "fx2",
+      "model": "Logic 4",
+      "bytes": 23539,
+      "sha256": "dc8f707359388f8b8466dd1408cbcc72de607b603244a0ca0471f57ef71c7088",
+      "descriptor_virtual_address": "0x3d66bd0",
+      "source_file_offset": "0x3c5e07",
+      "device_type": 4,
+      "usb_vid_pid": "21a9:1003",
+      "format": "intel_hex",
+      "records": 602,
+      "ram_footprint_bytes": 8152,
+      "checksum_valid": true
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fx2.ihx",
+      "filename": "saleae-logic8-fx2.ihx",
+      "kind": "fx2",
+      "model": "Logic 8",
+      "bytes": 25992,
+      "sha256": "967e88b142d52b1ddd2a5f61fa8d841f6f5421dbebd96f6070a5abf402c0bda3",
+      "descriptor_virtual_address": "0x3d66bd8",
+      "source_file_offset": "0x389bd9",
+      "device_type": 5,
+      "usb_vid_pid": "21a9:1004",
+      "format": "intel_hex",
+      "records": 366,
+      "ram_footprint_bytes": 11995,
+      "checksum_valid": true
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-xilinx-rev0.bitstream",
+      "filename": "saleae-logic8-fpga-xilinx-rev0.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 340884,
+      "sha256": "05c210f35b99385b1f414fae37177383527f8f90df318e30329b2a185f5c7bf1",
+      "descriptor_virtual_address": "0x3cf07c0",
+      "source_file_offset": "0x1a22100",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        0
+      ],
+      "adc": "HMCAD1100",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-xilinx-rev1-7.bitstream",
+      "filename": "saleae-logic8-fpga-xilinx-rev1-7.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 340604,
+      "sha256": "44729c97e7f13c518d2fc73b9622a5c832e22b5a3df387ee2b2abf45c803a874",
+      "descriptor_virtual_address": "0x3cf07d0",
+      "source_file_offset": "0x1a754a0",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        1,
+        7
+      ],
+      "adc": "AD9637",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-xilinx-rev3-8.bitstream",
+      "filename": "saleae-logic8-fpga-xilinx-rev3-8.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 340604,
+      "sha256": "4ba2bfaec3ceb12342f2ba9032882f6339a5b7f847bc967282c0f76478924490",
+      "descriptor_virtual_address": "0x3cf0820",
+      "source_file_offset": "0x1c516c0",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        3,
+        8
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-lattice-rev4.bitstream",
+      "filename": "saleae-logic8-fpga-lattice-rev4.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 217750,
+      "sha256": "7551c98268d18562e09517f88ae883b97d5e4c5d706d078c8760701de66737e4",
+      "descriptor_virtual_address": "0x3cf0850",
+      "source_file_offset": "0x1d69110",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic8_Top_ADS528x_impl1.ncd",
+      "architecture": "sa5p00m",
+      "part": "LFE5UM-25F-8CSFBGA285",
+      "date": "Tue Apr 12 17:48:12 2022",
+      "revisions": [
+        4
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-lattice-rev5-6.bitstream",
+      "filename": "saleae-logic8-fpga-lattice-rev5-6.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 284626,
+      "sha256": "15e01994e6d4e38453ff5f76afd4d16735ecd2585b2b00456b6d8cfd98eb289d",
+      "descriptor_virtual_address": "0x3cf0880",
+      "source_file_offset": "0x1e33df0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic8_Top_ADS528x_impl1.ncd",
+      "architecture": "sa5p00g",
+      "part": "LFE5UM5G-45F-8CSFBGA285",
+      "date": "Tue A ug 09 16:38:56 2022",
+      "revisions": [
+        5,
+        6
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-lattice-rev9-12.bitstream",
+      "filename": "saleae-logic8-fpga-lattice-rev9-12.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 288055,
+      "sha256": "262d83368ac22a4c658bc9de4933632d688decbc866c60571666248b6d6fefd6",
+      "descriptor_virtual_address": "0x3cf08b0",
+      "source_file_offset": "0x1f37000",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic8_Top_ADS528x_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-45F-6CSFBGA285",
+      "date": "Tue Jan 03 15:18:55 2023",
+      "revisions": [
+        9,
+        12
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic8",
+      "file": "logic8/saleae-logic8-fpga-lattice-rev11.bitstream",
+      "filename": "saleae-logic8-fpga-lattice-rev11.bitstream",
+      "kind": "fpga",
+      "model": "Logic 8",
+      "bytes": 216268,
+      "sha256": "1dc4bd0f87192820ce83d1fca36a9f566d5db44425658a4b7b4166539a9916b9",
+      "descriptor_virtual_address": "0x3cf08d0",
+      "source_file_offset": "0x1fe3a20",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic8_Top_ADS528x_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-12F-7CSFBGA285",
+      "date": "Tue Jul 11 14:10:37 2023",
+      "revisions": [
+        11
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fx3.img",
+      "filename": "saleae-logicpro8-fx3.img",
+      "kind": "fx3",
+      "model": "Logic Pro 8",
+      "bytes": 119824,
+      "sha256": "428205eef55ad3e18ce4e5e9a3b595a955a2f1f3e650bc46c751b4ed0349a24e",
+      "descriptor_virtual_address": "0x3cf0720",
+      "source_file_offset": "0x7a0a90",
+      "entry_address": "0x4000e020",
+      "segments": [
+        {
+          "address": "0x100",
+          "bytes": 9088
+        },
+        {
+          "address": "0x40003000",
+          "bytes": 65536
+        },
+        {
+          "address": "0x40013000",
+          "bytes": 37484
+        },
+        {
+          "address": "0x40030000",
+          "bytes": 7668
+        }
+      ],
+      "checksum": "0x7da4aede",
+      "checksum_valid": true,
+      "device_type": 6,
+      "usb_vid_pid": "21a9:1005"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-xilinx-rev0.bitstream",
+      "filename": "saleae-logicpro8-fpga-xilinx-rev0.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 340604,
+      "sha256": "ca865529b71e798632723a6f6c95e00d94d9f7a2cb4289b00e5f664d5280029e",
+      "descriptor_virtual_address": "0x3cf07e0",
+      "source_file_offset": "0x1ac8720",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        0
+      ],
+      "adc": "HMCAD1100",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-xilinx-rev1-7.bitstream",
+      "filename": "saleae-logicpro8-fpga-xilinx-rev1-7.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 340604,
+      "sha256": "b2144b50d4c2afd9a2ff3c78d11b7efc8ad4c15c2b1af4d23ddaada141378d4c",
+      "descriptor_virtual_address": "0x3cf07f0",
+      "source_file_offset": "0x1b1b9a0",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        1,
+        7
+      ],
+      "adc": "AD9637",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-xilinx-rev3.bitstream",
+      "filename": "saleae-logicpro8-fpga-xilinx-rev3.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 340604,
+      "sha256": "5dc607a0b48e2ef1c5ae3aaeb93d33dc97d5fa814cf7d48c720196b0c528d825",
+      "descriptor_virtual_address": "0x3cf0830",
+      "source_file_offset": "0x1ca4940",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        3
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-lattice-rev4.bitstream",
+      "filename": "saleae-logicpro8-fpga-lattice-rev4.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 254770,
+      "sha256": "26fe01627d0908c2b3814823ff2639e86023697641becd8e54d6df439fca36c2",
+      "descriptor_virtual_address": "0x3cf0860",
+      "source_file_offset": "0x1d9e3b0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00m",
+      "part": "LFE5UM-25F-8CSFBGA285",
+      "date": "Fri Apr 22 11:41:48 2022",
+      "revisions": [
+        4
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-lattice-rev5-6.bitstream",
+      "filename": "saleae-logicpro8-fpga-lattice-rev5-6.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 327110,
+      "sha256": "5de6303128529f9de376b2368ed3037919cd60762e73b5f1b7ad10d22acc3360",
+      "descriptor_virtual_address": "0x3cf0890",
+      "source_file_offset": "0x1e795d0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00g",
+      "part": "LFE5UM5G-45F-8CSFBGA285",
+      "date": "Wed May 04 10:53:07 2022",
+      "revisions": [
+        5,
+        6
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-lattice-rev11.bitstream",
+      "filename": "saleae-logicpro8-fpga-lattice-rev11.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 259699,
+      "sha256": "fd702e4ebb7a104a2c7cef4b25dbba61bf0cfb0553c7755cef84aa02b0b9d5a8",
+      "descriptor_virtual_address": "0x3cf08e0",
+      "source_file_offset": "0x20186f0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-12F-7CSFBGA285",
+      "date": "Tue Jun 27 17:31:21 2023",
+      "revisions": [
+        11
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-8",
+      "file": "logic-pro-8/saleae-logicpro8-fpga-lattice-rev12.bitstream",
+      "filename": "saleae-logicpro8-fpga-lattice-rev12.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 8",
+      "bytes": 336955,
+      "sha256": "600785613ddbf2dc951aeccc4bc4af31d44922ccc18f77b9f3aa7dbdbd12336a",
+      "descriptor_virtual_address": "0x3cf08f0",
+      "source_file_offset": "0x2057d70",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-45F-7CSFBGA285",
+      "date": "Wed Jul 30 10:37:49 2025",
+      "revisions": [
+        12
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fx3.img",
+      "filename": "saleae-logicpro16-fx3.img",
+      "kind": "fx3",
+      "model": "Logic Pro 16",
+      "bytes": 119824,
+      "sha256": "6b3c9b719a85c8e8493ad7129e4957b3561afb359d2bea6912a65ddcfa51190a",
+      "descriptor_virtual_address": "0x3cf0730",
+      "source_file_offset": "0x7bdea0",
+      "entry_address": "0x4000e020",
+      "segments": [
+        {
+          "address": "0x100",
+          "bytes": 9088
+        },
+        {
+          "address": "0x40003000",
+          "bytes": 65536
+        },
+        {
+          "address": "0x40013000",
+          "bytes": 37484
+        },
+        {
+          "address": "0x40030000",
+          "bytes": 7668
+        }
+      ],
+      "checksum": "0x7da6af05",
+      "checksum_valid": true,
+      "device_type": 7,
+      "usb_vid_pid": "21a9:1006"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-xilinx-rev0.bitstream",
+      "filename": "saleae-logicpro16-fpga-xilinx-rev0.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 464196,
+      "sha256": "c775c7fab0bdf0f584621043c9b9e7a9d52633ad3a86e11ca2b5fa4abc218e27",
+      "descriptor_virtual_address": "0x3cf0800",
+      "source_file_offset": "0x1b6ec20",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        0
+      ],
+      "adc": "HMCAD1100",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-xilinx-rev1.bitstream",
+      "filename": "saleae-logicpro16-fpga-xilinx-rev1.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 464196,
+      "sha256": "f48caadd400c8901c32d4c42bf80f247a3e8b27d14304c53b32a9832ffd25737",
+      "descriptor_virtual_address": "0x3cf0810",
+      "source_file_offset": "0x1be0170",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        1
+      ],
+      "adc": "AD9637",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-xilinx-rev3.bitstream",
+      "filename": "saleae-logicpro16-fpga-xilinx-rev3.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 464196,
+      "sha256": "37dbe2939a1a37c32dc7c4e5ef8f4780643217f8cf495ef19dab25aece85551c",
+      "descriptor_virtual_address": "0x3cf0840",
+      "source_file_offset": "0x1cf7bc0",
+      "fpga_family": "xilinx_spartan6",
+      "revisions": [
+        3
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-00.bitstream",
+      "filename": "saleae-logicpro16-fpga-00.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 358142,
+      "sha256": "4fcba64452e75269279299cdf3b88be501f5133768335eea6215ab87db8a3292",
+      "descriptor_virtual_address": "0x3cf0870",
+      "source_file_offset": "0x1ddc6f0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro16_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00m",
+      "part": "LFE5UM-25F-8CSFBGA285",
+      "date": "Fri Apr 22 15:23:37 2022",
+      "revisions": [
+        4
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-01.bitstream",
+      "filename": "saleae-logicpro16-fpga-01.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 449621,
+      "sha256": "71804f2514f0b27c318da56907c3e773866e79ae26f6962c676c24c1f1ed6aea",
+      "descriptor_virtual_address": "0x3cf08a0",
+      "source_file_offset": "0x1ec93a0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro16_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00g",
+      "part": "LFE5UM5G-45F-8CSFBGA285",
+      "date": "Wed May 04 12:35:23 2022",
+      "revisions": [
+        5,
+        6
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-02.bitstream",
+      "filename": "saleae-logicpro16-fpga-02.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 419030,
+      "sha256": "2e5cf5eecc565f9faf9b287ca68a5b3c804ea905fdaecc3c95ae9b7c4fa4c1f5",
+      "descriptor_virtual_address": "0x3cf08c0",
+      "source_file_offset": "0x1f7d540",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro16_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-45F-7CSFBGA285",
+      "date": "Fri May 22 10:42:48 2026",
+      "revisions": [
+        10
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-03.bitstream",
+      "filename": "saleae-logicpro16-fpga-03.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 338159,
+      "sha256": "a2349a2082b50a197c7be37091dd4727d08350c96be629498dda89382dc405c3",
+      "descriptor_virtual_address": "0x3cf0900",
+      "source_file_offset": "0x20aa1b0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro16_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00m",
+      "part": "LFE5UM-25F-7CSFBGA285",
+      "date": "Wed Jun 03 16:01:53 2026",
+      "revisions": [
+        13
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-04.bitstream",
+      "filename": "saleae-logicpro16-fpga-04.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 339053,
+      "sha256": "4bd8e1ea27b94f7502eb2ff5c852f29fff1f3b57b2325170ec28f21f4caaf5e9",
+      "descriptor_virtual_address": "0x3cf0910",
+      "source_file_offset": "0x20fcaa0",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro16_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-25F-8CSFBGA285",
+      "date": "Fri Jun 12 13:42:01 2026",
+      "revisions": [
+        14
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    },
+    {
+      "category": "logic-pro-16",
+      "file": "logic-pro-16/saleae-logicpro16-fpga-05.bitstream",
+      "filename": "saleae-logicpro16-fpga-05.bitstream",
+      "kind": "fpga",
+      "model": "Logic Pro 16",
+      "bytes": 337392,
+      "sha256": "fd2f6ad5eb825e2bb01594817ae5a29f4674a69cd05fe20434e4ce75094cb292",
+      "descriptor_virtual_address": "0x3cf0920",
+      "source_file_offset": "0x214f710",
+      "fpga_family": "lattice_ecp5",
+      "design_name": "Logic_Pro16_Top_ADS528x_lse_impl1.ncd",
+      "architecture": "sa5p00",
+      "part": "LFE5U-25F-7CSFBGA285",
+      "date": "Tue Jul 21 17:13:34 2026",
+      "revisions": [
+        15
+      ],
+      "adc": "ADS528x",
+      "selection_status": "verified_from_logic_2_4_51_dispatch"
+    }
+  ],
+  "usb_upload_performed": false
+}

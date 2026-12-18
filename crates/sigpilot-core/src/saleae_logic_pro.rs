@@ -220,6 +220,10 @@ pub fn firmware_dir() -> Option<PathBuf> {
         if candidate.join(FX3_FIRMWARE_FILE).is_file() {
             return Some(candidate);
         }
+        let nested = candidate.join("logic-pro-16");
+        if nested.join(FX3_FIRMWARE_FILE).is_file() {
+            return Some(nested);
+        }
     }
 
     candidate_firmware_dirs()
@@ -279,7 +283,17 @@ fn candidate_firmware_dirs() -> Vec<PathBuf> {
 }
 
 fn read_firmware_file(dir: &Path, filename: &str) -> Result<Vec<u8>> {
-    let path = dir.join(filename);
+    let direct = dir.join(filename);
+    let path = if direct.is_file() {
+        direct
+    } else {
+        let nested = dir.join("logic-pro-16").join(filename);
+        if nested.is_file() {
+            nested
+        } else {
+            direct
+        }
+    };
     std::fs::read(&path).map_err(|error| {
         CoreError::Usb(format!(
             "cannot read Saleae firmware file {}: {error}; run tools/saleae/extract_resources.py \
