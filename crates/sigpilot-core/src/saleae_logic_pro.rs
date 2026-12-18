@@ -70,8 +70,12 @@ const CMD_READ_REGISTERS: u8 = 0x81;
 
 const MAX_REG_WRITE_COUNT: usize = 31;
 const MAX_REG_READ_COUNT: usize = 31;
-const FPGA_CONFIG_CHUNK_USB2: usize = 509;
-const FPGA_CONFIG_CHUNK_USB3: usize = 1021;
+/// Max FPGA bitstream payload bytes per `CMD_WRITE_CONFIG_DATA` packet.
+/// Wire size is `1 (enc header) + 1 (cmd 0x7F) + 2 (u16 len) + chunk <= wMaxPacketSize`
+/// (`512` on USB 2.0, `1024` on USB 3.0), matching the FX3 `CommandRxChannel` DMA buffer
+/// size and Logic 2.4.51's `0x1FC` / `0x3FC` chunking.
+const FPGA_CONFIG_CHUNK_USB2: usize = 508;
+const FPGA_CONFIG_CHUNK_USB3: usize = 1020;
 
 const PRO16_CHANNELS: u8 = 16;
 const PRO16_UNIT_SIZE: usize = 2;
@@ -575,7 +579,13 @@ impl<'a> SaleaeSession<'a> {
     }
 
     fn ping(&mut self) -> Result<()> {
-        let _ = self.handle.clear_halt(EP_CMD_OUT);
+        // NEVER call `clear_halt(EP_CMD_OUT)` on Saleae Logic Pro FX3 firmware:
+        // its CLEAR_FEATURE(ENDPOINT_HALT) handler for EP 0x01 restarts
+        // `CommandRxChannel` with `SetXfer(ch, 0)` (infinite) instead of `1`,
+        // causing `LogicProEventLoop`'s post-command `SetXfer(ch, 1)` to fail
+        // and trap the firmware in its assert loop until power-cycled.
+        // Clearing EP 0x81 (`CommandTxChannel`, infinite mode `0`) is safe and
+        // flushes any stale reply bytes from an interrupted session.
         self.handle.clear_halt(EP_CMD_IN).map_err(|error| {
             CoreError::Usb(format!(
                 "Saleae clear_halt(EP {EP_CMD_IN:#04x}) failed: {error}"
@@ -710,10 +720,81 @@ impl<'a> SaleaeSession<'a> {
         Ok(true)
     }
 
-    fn set_bank_power(&mut self, family: FpgaFamily, enable: bool) -> Result<()> {
+    fn write_ad9637_register(&mut self, addr: u16, value: u16) -> Result<()> {
+        self.write_registers(&[
+            (0x03, (addr & 0xFF) as u8),
+            (0x16, ((addr >> 8) & 0x1F) as u8),
+            (0x04, (value & 0xFF) as u8),
+            (0x05, ((value >> 8) & 0xFF) as u8),
+        ])
+    }
+
+    fn reset_xilinx_fpga_datapath(&mut self) -> Result<()> {
+        // Verified from Logic 2.4.51 (0x28bddc4..0x28bde41): staged release of
+        // Xilinx Spartan-6 control/reset bits in FPGA register 0x00.
+        for val in [0x1Eu8, 0x1C, 0x18, 0x08, 0x00] {
+            self.write_registers(&[(0x00, val)])?;
+        }
+        Ok(())
+    }
+
+    fn init_ad9637(&mut self) -> Result<()> {
+        // Verified from Logic 2.4.51 CommonDeviceInit (0x28bc010) for Pro 16 Rev 1.
+        self.write_ad9637_register(0x08, 0x03)?;
+        self.write_ad9637_register(0x08, 0x00)?;
+        std::thread::sleep(Duration::from_millis(10));
+        self.write_ad9637_register(0x0D, 0x00)?;
+        self.write_ad9637_register(0x15, 0x21)?;
+        self.write_ad9637_register(0x21, 0xC2)?;
+        self.write_ad9637_register(0x05, 0x0F)?;
+        self.write_ad9637_register(0x04, 0x0F)?;
+        self.write_ad9637_register(0x10, 0x00)?;
+        self.write_ad9637_register(0x18, 0x04)?;
+        Ok(())
+    }
+
+    fn set_ad9637_power(&mut self, family: FpgaFamily, enable: bool) -> Result<()> {
+        // Verified from Logic 2.4.51 SetBankPower -> AD9637 handler (0x28be4b0).
+        if enable {
+            self.write_ad9637_register(0x08, 0x00)?;
+            std::thread::sleep(Duration::from_millis(1));
+            self.write_ad9637_register(0x08, 0x03)?;
+            self.write_ad9637_register(0x08, 0x00)?;
+            std::thread::sleep(Duration::from_millis(50));
+        } else {
+            self.write_ad9637_register(0x08, 0x01)?;
+        }
+        if family == FpgaFamily::XilinxSpartan6 {
+            self.reset_xilinx_fpga_datapath()?;
+        }
+        Ok(())
+    }
+
+    fn load_xilinx_eeprom_key(&mut self) -> Result<()> {
+        // Verified from Logic 2.4.51 CommonDeviceInit (0x28bd780..0x28bd91d):
+        // Xilinx Spartan-6 bitstreams require the 16-byte device key at EEPROM
+        // offset 0x10..0x20 to be streamed into FPGA register 0x17 after
+        // pulsing reg 0x00 = 0x40; otherwise the FPGA stays silent on EP 0x82.
+        self.write_registers(&[(0x00, 0x00)])?;
+        self.write_registers(&[(0x00, 0x40)])?;
+        std::thread::sleep(Duration::from_millis(1));
+        let key = self.read_eeprom(0x10, 16)?;
+        if key.iter().any(|&b| b != 0xFF) {
+            for &byte in &key {
+                self.write_registers(&[(0x17, byte)])?;
+            }
+        }
+        self.write_registers(&[(0x00, 0x00)])?;
+        Ok(())
+    }
+
+    fn set_bank_power(&mut self, spec: Pro16BitstreamSpec, enable: bool) -> Result<()> {
         let val = if enable { 0x03 } else { 0x00 };
         self.write_registers(&[(0x15, val)])?;
-        if enable && family == FpgaFamily::LatticeEcp5 {
+        if spec.adc == AdcType::Ad9637 {
+            self.set_ad9637_power(spec.family, enable)?;
+        }
+        if enable && spec.family == FpgaFamily::LatticeEcp5 {
             std::thread::sleep(Duration::from_millis(5));
             let status = self.read_registers(&[0x40])?[0];
             if status & 0x80 == 0 {
@@ -760,6 +841,13 @@ pub enum FpgaFamily {
     LatticeEcp5,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdcType {
+    Hmcad1100,
+    Ad9637,
+    Ads528x,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaleaeHardwareRevision {
     pub major: u8,
@@ -770,6 +858,7 @@ pub struct SaleaeHardwareRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pro16BitstreamSpec {
     pub family: FpgaFamily,
+    pub adc: AdcType,
     pub filename: &'static str,
     pub adc_name: &'static str,
 }
@@ -778,46 +867,55 @@ pub fn bitstream_for_pro16_revision(major: u8) -> Result<Pro16BitstreamSpec> {
     match major {
         0 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::XilinxSpartan6,
+            adc: AdcType::Hmcad1100,
             filename: "saleae-logicpro16-fpga-xilinx-rev0.bitstream",
             adc_name: "HMCAD1100",
         }),
         1 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::XilinxSpartan6,
+            adc: AdcType::Ad9637,
             filename: "saleae-logicpro16-fpga-xilinx-rev1.bitstream",
             adc_name: "AD9637",
         }),
         3 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::XilinxSpartan6,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-xilinx-rev3.bitstream",
             adc_name: "ADS528x",
         }),
         4 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::LatticeEcp5,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-00.bitstream",
             adc_name: "ADS528x",
         }),
         5 | 6 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::LatticeEcp5,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-01.bitstream",
             adc_name: "ADS528x",
         }),
         10 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::LatticeEcp5,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-02.bitstream",
             adc_name: "ADS528x",
         }),
         13 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::LatticeEcp5,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-03.bitstream",
             adc_name: "ADS528x",
         }),
         14 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::LatticeEcp5,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-04.bitstream",
             adc_name: "ADS528x",
         }),
         15 => Ok(Pro16BitstreamSpec {
             family: FpgaFamily::LatticeEcp5,
+            adc: AdcType::Ads528x,
             filename: "saleae-logicpro16-fpga-05.bitstream",
             adc_name: "ADS528x",
         }),
@@ -1445,12 +1543,20 @@ impl SaleaeLogicProDriver {
                     spec.filename
                 )));
             }
-            if spec.family == FpgaFamily::XilinxSpartan6 {
-                session.write_registers(&[(0x00, 0x00)])?;
-                session.write_registers(&[(0x00, 0x40)])?;
-                std::thread::sleep(Duration::from_millis(2));
-                session.write_registers(&[(0x00, 0x00)])?;
+            if spec.adc == AdcType::Ad9637 {
+                session.init_ad9637()?;
+                session.write_registers(&[(0x15, 0x00)])?;
+                session.set_ad9637_power(spec.family, false)?;
+                session.set_ad9637_power(spec.family, true)?;
             }
+            if spec.family == FpgaFamily::XilinxSpartan6 {
+                session.load_xilinx_eeprom_key()?;
+            }
+            if spec.adc == AdcType::Ad9637 {
+                session.set_ad9637_power(spec.family, false)?;
+            }
+            let _ = session.read_registers(&[0x19])?;
+            session.write_registers(&[(0x12, 0x04)])?;
             sink(diag_info(
                 "saleae-prepare",
                 format!(
@@ -1460,6 +1566,10 @@ impl SaleaeLogicProDriver {
                     started.elapsed().as_secs_f64()
                 ),
             ));
+        } else if spec.family == FpgaFamily::XilinxSpartan6 {
+            // Ensure the Xilinx EEPROM hardware key is loaded even if the FPGA
+            // was programmed before this session.
+            session.load_xilinx_eeprom_key()?;
         }
 
         Ok((resolved_id, rev, spec))
@@ -1623,7 +1733,7 @@ pub fn capture(
         ));
     }
 
-    session.set_bank_power(spec.family, true)?;
+    session.set_bank_power(spec, true)?;
 
     // Ensure bank power is always turned off if setup fails before streaming begins.
     let params = build_digital_capture_registers(
@@ -1634,7 +1744,7 @@ pub fn capture(
         is_usb3,
     )?;
     if let Err(error) = session.write_registers(&params) {
-        let _ = session.set_bank_power(spec.family, false);
+        let _ = session.set_bank_power(spec, false);
         return Err(error);
     }
     let addrs: Vec<u8> = params.iter().map(|&(a, _)| a).collect();
@@ -1642,14 +1752,14 @@ pub fn capture(
     match session.read_registers(&addrs) {
         Ok(readback) if readback == expected => {}
         Ok(readback) => {
-            let _ = session.set_bank_power(spec.family, false);
+            let _ = session.set_bank_power(spec, false);
             return Err(CoreError::Usb(format!(
                 "Saleae FPGA capture parameter readback mismatch: got {:02x?}, expected {:02x?}",
                 readback, expected
             )));
         }
         Err(error) => {
-            let _ = session.set_bank_power(spec.family, false);
+            let _ = session.set_bank_power(spec, false);
             return Err(error);
         }
     }
@@ -1680,7 +1790,7 @@ pub fn capture(
     ));
 
     if let Err(error) = session.start_read() {
-        let _ = session.set_bank_power(spec.family, false);
+        let _ = session.set_bank_power(spec, false);
         return Err(error);
     }
 
@@ -1688,7 +1798,7 @@ pub fn capture(
         Ok(pool) => pool,
         Err(error) => {
             let _ = session.stop_stream();
-            let _ = session.set_bank_power(spec.family, false);
+            let _ = session.set_bank_power(spec, false);
             return Err(error);
         }
     };
@@ -1696,7 +1806,7 @@ pub fn capture(
     if let Err(error) = session.write_registers(&[(0x00, 0x01)]) {
         let _ = session.stop_stream();
         pool.stop();
-        let _ = session.set_bank_power(spec.family, false);
+        let _ = session.set_bank_power(spec, false);
         return Err(error);
     }
 
@@ -1786,7 +1896,7 @@ pub fn capture(
     let stop_fpga_res = session.write_registers(&[(0x00, 0x00)]);
     let stop_stream_res = session.stop_stream();
     pool.stop();
-    let power_off_res = session.set_bank_power(spec.family, false);
+    let power_off_res = session.set_bank_power(spec, false);
 
     if let Some(error) = failure {
         return Err(error);
@@ -2075,6 +2185,22 @@ mod tests {
         assert_eq!(lfind(0x12), Some(0x01));
         assert_eq!(lfind(0x13), Some(0x01));
         assert_eq!(lfind(0x1B), Some(0x00));
+    }
+
+    #[test]
+    fn fpga_config_wire_packets_fit_fx3_command_rx_dma_buffers() {
+        let mut seed = 0x1234_5678u32;
+        for (chunk_len, max_packet) in [
+            (FPGA_CONFIG_CHUNK_USB2, 512usize),
+            (FPGA_CONFIG_CHUNK_USB3, 1024usize),
+        ] {
+            let mut pkt = vec![0u8; chunk_len + 3];
+            pkt[0] = CMD_WRITE_CONFIG_DATA;
+            pkt[1] = (chunk_len & 0xFF) as u8;
+            pkt[2] = (chunk_len >> 8) as u8;
+            let wire = encode_tx_packet(&mut seed, &pkt, true);
+            assert_eq!(wire.len(), max_packet);
+        }
     }
 
     #[test]

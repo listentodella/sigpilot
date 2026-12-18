@@ -107,13 +107,21 @@ Pro16 固件 SHA-256 为
   `protocol_trigger.rs`、`sigpilot-mcp`、`sigpilot-analysis` 和 `src/lib/protocolTrigger.ts`，
   并提供实机冒烟测试工具 `cargo run -p sigpilot-core --bin saleae_smoke`。
 
-## 当前状态与待实机验收
+## 当前状态与实机验收结果
 
-- 已通过全量 Rust workspace 单测（含 `saleae_logic_pro` 协议/解包测试与 `sigpilot-desktop` 测试）和前端 `tsc --noEmit`。
-- 已实测 `saleae_smoke` 枚举、`DeviceRegistry` 路由与能力上报（`usb-saleae:21a9:1006:1:82`）。
-- 因早期探测缺少 `CMD 0x80` 的 1 字节 ACK，当前连接的设备处于 FX3 固件 `AssertLoop` 中，
-  需要物理重新插拔 USB 恢复供电后再运行 `cargo run -p sigpilot-core --bin saleae_smoke`
-  验收实机 FPGA 烧录与 EP `0x82` 真实采样。
+- 已通过 `sigpilot-core` 全量测试（155 项单测 + 4 项集成测试，含 `saleae_logic_pro` 10 项协议/DMA/解包测试）。
+- 已实机打通并验收 Saleae Logic Pro 16（`usb-saleae:21a9:1006:1:87`，`REV 1.0`，`id c38882e1aee4df93`，Xilinx Spartan-6 + AD9637，USB 2.0 High Speed）完整直连 USB 数据通路：
+  1. **冷启动 FX3 引导与重枚举**：EP0 `0xA0` 上传 `saleae-logicpro16-fx3.img` 并跳转 `0x4000e020`，重新枚举出 EP `0x01`/`0x81`/`0x82`。
+  2. **加密控制通道与 FX3 DMA 约束修复**：
+     - 禁止对 `EP 0x01` 调用 `clear_halt`（FX3 固件 `CLEAR_FEATURE(ENDPOINT_HALT)` 误用无限模式 `SetXfer(0)`，会导致下一条命令落入 `AssertLoop`）；仅清理 `EP 0x81`。
+     - 修正 `CMD_WRITE_CONFIG_DATA` 分块上限为 USB2 `508B` / USB3 `1020B`（含 4B 协议头恰好满足 FX3 `CommandRxChannel` 的 512B/1024B DMA 缓冲区）。
+  3. **Xilinx Spartan-6 + AD9637 实机初始化与 EP `0x82` 采集**：
+     - 补齐 `AD9637` 初始化/上下电、Xilinx `reg 0x00` 分步释放复位（`0x1E -> 0x1C -> 0x18 -> 0x08 -> 0x00`），以及 Xilinx 必需的 EEPROM `0x10..0x20` 16 字节硬件密钥流式写入 FPGA `reg 0x17`（脉冲 `reg 0x00 = 0x40` 后写入）。
+  4. **`saleae_smoke` 实机通过**（含冷重烧 `SIGPILOT_SALEAE_FORCE_FPGA=1` 与连续复用）：
+     - `prepare`：2.63s 烧录 `saleae-logicpro16-fpga-xilinx-rev1.bitstream`（464,196B），复用仅需 ~25ms。
+     - `Buffer` 模式（10 MHz / 100 ms / 16 通道）：实测采集 `1,000,000` 样本（2,000,000 字节），耗时 `0.20s`。
+     - `Stream` 模式（25 MHz / D0..D3 / 200 ms 取消）：实测采集 `~3,047,424` 样本（6,094,848 字节），耗时 `0.21s`，取消与停流干净无挂死。
+- 待后续外接已知信号源（如 UART/SPI/I2C 或方波）验收各通道边沿与协议解码波形。
 
 ## Electron 到硬件的真实调用链
 
