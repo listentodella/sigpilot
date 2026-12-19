@@ -302,12 +302,23 @@ pub struct HlaDecoder {
 impl HlaDecoder {
     pub fn discover() -> Result<Self> {
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut roots = vec![workspace.join("resources/native")];
+        let mut roots = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                roots.insert(0, dir.join("resources/native"));
-                roots.insert(0, dir.join("../Resources/resources/native"));
+                roots.push(dir.join("../Resources/resources/native"));
+                roots.push(dir.join("resources/native"));
             }
+        }
+        if crate::is_running_from_workspace() {
+            roots.push(workspace.join("resources/native"));
+            for data_dir in crate::user_data_dirs() {
+                roots.push(data_dir.join("native"));
+            }
+        } else {
+            for data_dir in crate::user_data_dirs() {
+                roots.push(data_dir.join("native"));
+            }
+            roots.push(workspace.join("resources/native"));
         }
         let python_name = if cfg!(windows) {
             "bin/python.exe"

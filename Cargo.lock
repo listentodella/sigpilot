@@ -3383,6 +3383,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigpilot-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sigpilot-analysis",
+ "sigpilot-core",
+ "sigpilot-file",
+]
+
+[[package]]
 name = "sigpilot-core"
 version = "0.1.0"
 dependencies = [

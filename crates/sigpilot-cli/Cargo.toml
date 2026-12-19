@@ -1,0 +1,18 @@
+[package]
+name = "sigpilot-cli"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "sigpilot"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sigpilot-analysis = { path = "../sigpilot-analysis" }
+sigpilot-core = { path = "../sigpilot-core" }
+sigpilot-file = { path = "../sigpilot-file" }

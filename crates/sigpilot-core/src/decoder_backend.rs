@@ -3750,6 +3750,22 @@ fn discover_workspace_saleae_sidecar() -> Option<PathBuf> {
 }
 
 fn saleae_sidecar_search_paths() -> Vec<PathBuf> {
+    if !crate::is_running_from_workspace() {
+        let mut paths = decoder_resource_search_paths(
+            "saleae-analyzer-sidecar",
+            SALEAE_SIDECAR_EXECUTABLE,
+        );
+        paths.extend(workspace_decoder_search_paths(&format!(
+            "target/native/saleae-analyzer-sidecar-{}/{}",
+            saleae_build_platform_id(),
+            SALEAE_SIDECAR_EXECUTABLE
+        )));
+        paths.extend(workspace_native_search_paths(
+            "saleae-analyzer-sidecar",
+            SALEAE_SIDECAR_EXECUTABLE,
+        ));
+        return dedup_paths(paths);
+    }
     let mut paths = workspace_decoder_search_paths(&format!(
         "target/native/saleae-analyzer-sidecar-{}/{}",
         saleae_build_platform_id(),
@@ -3788,6 +3804,20 @@ fn native_sidecar_search_paths(subdir: &str, relative: &str) -> Vec<PathBuf> {
 
 fn decoder_resource_search_paths(subdir: &str, relative: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    let in_workspace = crate::is_running_from_workspace();
+
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().take(8) {
+            push_bundled_native_candidate(&mut paths, ancestor, subdir, relative);
+        }
+    }
+    if !in_workspace {
+        for data_dir in crate::user_data_dirs() {
+            paths.push(data_dir.join("native").join(subdir).join(relative));
+            push_bundled_native_candidate(&mut paths, &data_dir, subdir, relative);
+        }
+    }
+
     if let Ok(current) = std::env::current_dir() {
         push_bundled_native_candidate(&mut paths, &current, subdir, relative);
     }
@@ -3798,9 +3828,10 @@ fn decoder_resource_search_paths(subdir: &str, relative: &str) -> Vec<PathBuf> {
         push_bundled_native_candidate(&mut paths, workspace_root, subdir, relative);
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().take(8) {
-            push_bundled_native_candidate(&mut paths, ancestor, subdir, relative);
+    if in_workspace {
+        for data_dir in crate::user_data_dirs() {
+            paths.push(data_dir.join("native").join(subdir).join(relative));
+            push_bundled_native_candidate(&mut paths, &data_dir, subdir, relative);
         }
     }
     dedup_paths(paths)
@@ -3901,6 +3932,25 @@ fn discover_saleae_runtime_root() -> Option<PathBuf> {
 
 fn saleae_runtime_search_dirs() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
+    let in_workspace = crate::is_running_from_workspace();
+
+    if !in_workspace {
+        if let Ok(exe) = std::env::current_exe() {
+            for ancestor in exe.ancestors().take(8) {
+                push_saleae_runtime_candidates(&mut candidates, ancestor);
+            }
+        }
+        for data_dir in crate::user_data_dirs() {
+            candidates.push(
+                data_dir
+                    .join("native")
+                    .join("saleae-analyzer-sidecar")
+                    .join("runtime"),
+            );
+            push_saleae_runtime_candidates(&mut candidates, &data_dir);
+        }
+    }
+
     if let Ok(current) = std::env::current_dir() {
         push_saleae_runtime_candidates(&mut candidates, &current);
     }
@@ -3911,9 +3961,20 @@ fn saleae_runtime_search_dirs() -> Vec<PathBuf> {
         push_saleae_runtime_candidates(&mut candidates, workspace_root);
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().take(8) {
-            push_saleae_runtime_candidates(&mut candidates, ancestor);
+    if in_workspace {
+        if let Ok(exe) = std::env::current_exe() {
+            for ancestor in exe.ancestors().take(8) {
+                push_saleae_runtime_candidates(&mut candidates, ancestor);
+            }
+        }
+        for data_dir in crate::user_data_dirs() {
+            candidates.push(
+                data_dir
+                    .join("native")
+                    .join("saleae-analyzer-sidecar")
+                    .join("runtime"),
+            );
+            push_saleae_runtime_candidates(&mut candidates, &data_dir);
         }
     }
 

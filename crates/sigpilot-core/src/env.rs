@@ -11,7 +11,7 @@
 //! constants such as `PXLOGIC_WCH_VID` describe the PXLogic device itself and
 //! intentionally keep their prefix — see `docs/rename-plan.md`.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::PathBuf};
 
 /// Prefix for the current product-level environment variables.
 pub const ENV_PREFIX: &str = "SIGPILOT_";
@@ -47,6 +47,67 @@ pub fn product_env(name: &str) -> Option<OsString> {
 /// Returns `None` when the variable is unset or not valid UTF-8.
 pub fn product_env_string(name: &str) -> Option<String> {
     product_env(name).and_then(|value| value.into_string().ok())
+}
+
+/// Ordered list of per-user SigPilot data directories where standalone CLI and
+/// desktop installations keep firmware, FPGA bitstreams, native decoder
+/// sidecars, and installed HLAs.
+///
+/// Search order:
+/// 1. `SIGPILOT_HOME`
+/// 2. `$XDG_DATA_HOME/sigpilot`
+/// 3. `$HOME/.local/share/sigpilot` (Unix) / `%LOCALAPPDATA%\sigpilot` (Windows)
+pub fn user_data_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = product_env("SIGPILOT_HOME") {
+        if !home.is_empty() {
+            dirs.push(PathBuf::from(home));
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            dirs.push(PathBuf::from(xdg).join("sigpilot"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            dirs.push(PathBuf::from(home).join(".local/share/sigpilot"));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        if !local_app_data.is_empty() {
+            dirs.push(PathBuf::from(local_app_data).join("sigpilot"));
+        }
+    }
+    let mut deduped = Vec::new();
+    for dir in dirs {
+        if !deduped.contains(&dir) {
+            deduped.push(dir);
+        }
+    }
+    deduped
+}
+
+/// Primary writable per-user SigPilot data directory (e.g. `~/.local/share/sigpilot`).
+pub fn primary_user_data_dir() -> Option<PathBuf> {
+    user_data_dirs().into_iter().next()
+}
+
+/// Returns `true` when the running binary resides inside the compile-time Cargo workspace
+/// (e.g. `cargo run`, `cargo test`, `tauri dev`), and `false` for installed/packaged
+/// executables such as `~/.local/bin/sigpilot`.
+pub fn is_running_from_workspace() -> bool {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let Some(workspace_root) = manifest_dir.parent().and_then(|p| p.parent()) else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let workspace_canon = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let exe_canon = std::fs::canonicalize(&exe).unwrap_or(exe);
+    exe_canon.starts_with(&workspace_canon)
 }
 
 #[cfg(test)]

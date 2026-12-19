@@ -246,6 +246,11 @@ fn candidate_firmware_dirs() -> Vec<PathBuf> {
     }
 
     let mut dirs = Vec::new();
+    if !crate::is_running_from_workspace() {
+        for data_dir in crate::user_data_dirs() {
+            dirs.push(data_dir.join("firmware/saleae"));
+        }
+    }
     for base in &bases {
         dirs.push(base.join(".app-data/saleae/logic-2.4.51/firmware"));
         let app_data_saleae = base.join(".app-data/saleae");
@@ -264,6 +269,9 @@ fn candidate_firmware_dirs() -> Vec<PathBuf> {
         dirs.push(base.join("Resources/resources/firmware/saleae"));
     }
 
+    for data_dir in crate::user_data_dirs() {
+        dirs.push(data_dir.join("firmware/saleae"));
+    }
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
         dirs.push(home.join(".local/share/sigpilot/firmware/saleae"));

@@ -251,11 +251,19 @@ fn bundled_firmware_dirs() -> Vec<PathBuf> {
     }
 
     let mut dirs = Vec::new();
+    if !crate::is_running_from_workspace() {
+        for data_dir in crate::user_data_dirs() {
+            dirs.push(data_dir.join("firmware/kingst"));
+        }
+    }
     for base in bases {
         dirs.push(base.join("resources/firmware/kingst"));
         dirs.push(base.join("src-tauri/resources/firmware/kingst"));
         // Packaged macOS app: <App>.app/Contents/MacOS/<exe> → Contents/Resources/…
         dirs.push(base.join("Resources/resources/firmware/kingst"));
+    }
+    for data_dir in crate::user_data_dirs() {
+        dirs.push(data_dir.join("firmware/kingst"));
     }
     dirs.dedup();
     dirs

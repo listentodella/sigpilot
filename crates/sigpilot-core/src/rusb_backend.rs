@@ -1977,6 +1977,13 @@ fn bitstream_search_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(dir));
     }
 
+    if !crate::is_running_from_workspace() {
+        for data_dir in crate::user_data_dirs() {
+            dirs.push(data_dir.join("bitstreams"));
+            push_relative_resource_dirs(&mut dirs, &data_dir);
+        }
+    }
+
     if let Ok(cwd) = env::current_dir() {
         push_relative_resource_dirs(&mut dirs, &cwd);
     }
@@ -1993,11 +2000,22 @@ fn bitstream_search_dirs() -> Vec<PathBuf> {
         }
     }
 
+    for data_dir in crate::user_data_dirs() {
+        dirs.push(data_dir.join("bitstreams"));
+        push_relative_resource_dirs(&mut dirs, &data_dir);
+    }
+
     dedup_paths(dirs)
 }
 
 fn firmware_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    if !crate::is_running_from_workspace() {
+        for data_dir in crate::user_data_dirs() {
+            dirs.push(data_dir.join("firmware"));
+            push_relative_firmware_dirs(&mut dirs, &data_dir);
+        }
+    }
     if let Ok(cwd) = env::current_dir() {
         push_relative_firmware_dirs(&mut dirs, &cwd);
     }
@@ -2010,6 +2028,10 @@ fn firmware_search_dirs() -> Vec<PathBuf> {
         for ancestor in exe.ancestors().take(8) {
             push_relative_firmware_dirs(&mut dirs, ancestor);
         }
+    }
+    for data_dir in crate::user_data_dirs() {
+        dirs.push(data_dir.join("firmware"));
+        push_relative_firmware_dirs(&mut dirs, &data_dir);
     }
     dedup_paths(dirs)
 }

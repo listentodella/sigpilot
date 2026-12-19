@@ -17,6 +17,15 @@ use sigpilot_core::{
 use thiserror::Error;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
+mod saleae_sal;
+mod sigcap;
+
+pub use saleae_sal::{export_sal, open_sal};
+pub use sigcap::{
+    capture_to_sparse, export_sr_sparse, export_vcd_sparse, open_any_capture, open_sigcap,
+    open_sigcap_bounded, save_sigcap, save_sigcap_from_packed, SigcapFile, SIGCAP_FORMAT_V1,
+};
+
 pub type Result<T> = std::result::Result<T, FileError>;
 
 #[derive(Debug, Error)]
@@ -2204,5 +2213,122 @@ mod tests {
             .chunks_exact(8)
             .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn sigcap_and_sal_roundtrip_preserve_transitions_and_labels() {
+        let capture = SparseCaptureData {
+            metadata: CaptureMetadata {
+                version: 1,
+                source_device: "Saleae Logic Pro 16".to_string(),
+                sample_rate_hz: 50_000_000,
+                channel_count: 4,
+                enabled_channels: vec![0, 1, 2, 3],
+                unitsize: 1,
+                sample_count: 100_000,
+                captured_at: Utc::now(),
+                labels: vec![
+                    "SCLK".to_string(),
+                    "MOSI".to_string(),
+                    "MISO".to_string(),
+                    "CS".to_string(),
+                ],
+                trigger: None,
+            },
+            channels: vec![
+                SparseDigitalChannel {
+                    channel: 0,
+                    initial_high: false,
+                    transitions: vec![10, 20, 30, 40, 50, 60],
+                },
+                SparseDigitalChannel {
+                    channel: 1,
+                    initial_high: false,
+                    transitions: vec![12, 35, 58],
+                },
+                SparseDigitalChannel {
+                    channel: 2,
+                    initial_high: true,
+                    transitions: vec![15, 45],
+                },
+                SparseDigitalChannel {
+                    channel: 3,
+                    initial_high: true,
+                    transitions: vec![5, 70],
+                },
+            ],
+        };
+        let session = SaleaeSessionMetadata {
+            name: "qmi8660-spi".to_string(),
+            notes: "50MHz SPI test".to_string(),
+            ..Default::default()
+        };
+
+        let sigcap_path = temp_file("roundtrip.sigcap");
+        save_sigcap(&sigcap_path, &capture, &session).unwrap();
+        let reopened = open_any_capture(&sigcap_path).unwrap();
+        assert_eq!(reopened.capture.metadata.sample_rate_hz, 50_000_000);
+        assert_eq!(reopened.capture.metadata.sample_count, 100_000);
+        assert_eq!(reopened.capture.metadata.labels, capture.metadata.labels);
+        assert_eq!(reopened.capture.channels, capture.channels);
+        assert_eq!(reopened.session.name, "qmi8660-spi");
+
+        let sal_path = temp_file("roundtrip.sal");
+        export_sal(&sal_path, &reopened.capture, &reopened.session).unwrap();
+        let from_sal = open_any_capture(&sal_path).unwrap();
+        assert_eq!(from_sal.capture.metadata.sample_rate_hz, 50_000_000);
+        assert_eq!(from_sal.capture.metadata.sample_count, 100_000);
+        assert_eq!(from_sal.capture.metadata.labels, capture.metadata.labels);
+        assert_eq!(from_sal.capture.channels, capture.channels);
+
+        let vcd_path = temp_file("roundtrip.vcd");
+        export_vcd_sparse(&vcd_path, &reopened.capture).unwrap();
+        let vcd = fs::read_to_string(&vcd_path).unwrap();
+        assert!(vcd.contains("$var wire 1 ! SCLK $end"));
+        assert!(vcd.contains("#200000")); // sample 10 @ 50MHz = 200ns = 200000ps
+
+        let sr_path = temp_file("roundtrip.sr");
+        export_sr_sparse(&sr_path, &reopened.capture).unwrap();
+        let mut sr_zip = ZipArchive::new(File::open(&sr_path).unwrap()).unwrap();
+        assert!(sr_zip.by_name("metadata").is_ok());
+        assert_eq!(sr_zip.by_name("logic-1").unwrap().size(), 100_000);
+
+        let _ = fs::remove_file(&sigcap_path);
+        let _ = fs::remove_file(&sal_path);
+        let _ = fs::remove_file(&vcd_path);
+        let _ = fs::remove_file(&sr_path);
+    }
+
+    #[test]
+    fn capture_to_sparse_matches_packed_samples_exactly() {
+        let samples = vec![
+            0b1000u8, 0b1000, 0b0000, 0b0001, 0b0011, 0b0010, 0b1000, 0b1000,
+        ];
+        let packed = CaptureData {
+            metadata: CaptureMetadata {
+                version: 1,
+                source_device: "test".to_string(),
+                sample_rate_hz: 1_000_000,
+                channel_count: 4,
+                enabled_channels: vec![0, 1, 3],
+                unitsize: 1,
+                sample_count: samples.len() as u64,
+                captured_at: Utc::now(),
+                labels: vec!["D0".into(), "D1".into(), "D2".into(), "D3".into()],
+                trigger: None,
+            },
+            samples,
+        };
+        let sparse = capture_to_sparse(&packed).unwrap();
+        assert_eq!(sparse.channels.len(), 3);
+        assert_eq!(sparse.channels[0].channel, 0);
+        assert!(!sparse.channels[0].initial_high);
+        assert_eq!(sparse.channels[0].transitions, vec![3, 5]);
+        assert_eq!(sparse.channels[1].channel, 1);
+        assert!(!sparse.channels[1].initial_high);
+        assert_eq!(sparse.channels[1].transitions, vec![4, 6]);
+        assert_eq!(sparse.channels[2].channel, 3);
+        assert!(sparse.channels[2].initial_high);
+        assert_eq!(sparse.channels[2].transitions, vec![2, 6]);
     }
 }
