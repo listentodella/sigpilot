@@ -4,6 +4,7 @@ mod device_ops;
 mod hla_ops;
 mod measure_ops;
 mod parse;
+mod skill_ops;
 
 use std::{
     collections::BTreeMap,
@@ -27,6 +28,7 @@ use crate::{
         format_duration_s, format_hz, parse_channel, parse_channels, parse_duration_ms,
         parse_kv_setting, parse_labels, parse_rate_hz, parse_sample_or_time, parse_volts,
     },
+    skill_ops::{install_skill, skill_status, SkillTarget, EMBEDDED_SKILL_MD},
 };
 
 fn main() -> ExitCode {
@@ -61,6 +63,7 @@ fn run() -> Result<()> {
         "edges" => cmd_edges(rest),
         "convert" => cmd_convert(rest),
         "hla" => cmd_hla(rest),
+        "skill" => cmd_skill(rest),
         other => bail!("unknown command '{other}'; run `sigpilot --help`"),
     }
 }
@@ -82,6 +85,7 @@ COMMANDS:
   edges     Query exact rising/falling edge timestamps on a channel
   convert   Convert between .sigcap, .sal (Saleae), .vcd, and .sr (sigrok)
   hla       List, install, or remove named Python High-Level Analyzers
+  skill     Print or install the embedded Agent skill (Claude Code / Codex / Cursor / Agents)
 
 GLOBAL OPTIONS:
   --json    Emit structured JSON output (supported by all commands)
@@ -964,5 +968,133 @@ USAGE:
             Ok(())
         }
         other => bail!("unknown `sigpilot hla` subcommand '{other}'; expected list, install, or remove"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// skill
+// ---------------------------------------------------------------------------
+
+fn cmd_skill(args: &[String]) -> Result<()> {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
+        println!(
+            "\
+USAGE:
+  sigpilot skill print
+  sigpilot skill status [--json]
+  sigpilot skill install [--target <auto|all|claude|codex|cursor|agents|DIR>] [--force] [--json]
+
+Manage the version-matched AI Agent skill embedded inside this sigpilot binary."
+        );
+        return Ok(());
+    }
+
+    let sub = args[0].as_str();
+    let rest = &args[1..];
+    match sub {
+        "print" | "show" => {
+            print!("{EMBEDDED_SKILL_MD}");
+            Ok(())
+        }
+        "status" => {
+            let mut json_out = false;
+            for a in rest {
+                match a.as_str() {
+                    "--json" => json_out = true,
+                    "-h" | "--help" => {
+                        println!("USAGE: sigpilot skill status [--json]");
+                        return Ok(());
+                    }
+                    other => bail!("unknown option '{other}' for `sigpilot skill status`"),
+                }
+            }
+            let report = skill_status()?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!("Skill {} (CLI v{}):", report.skill_name, report.cli_version);
+            for e in &report.entries {
+                let state = if e.installed {
+                    if e.is_symlink {
+                        "linked"
+                    } else if e.matches_embedded {
+                        "installed (current)"
+                    } else {
+                        "installed (outdated/custom)"
+                    }
+                } else if e.base_exists {
+                    "not installed (agent detected)"
+                } else {
+                    "not installed"
+                };
+                println!(
+                    "  {:<8}  {:<28}  {}",
+                    e.agent,
+                    state,
+                    e.skill_file.display()
+                );
+            }
+            Ok(())
+        }
+        "install" => {
+            let mut targets = Vec::new();
+            let mut force = false;
+            let mut json_out = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "-h" | "--help" => {
+                        println!(
+                            "\
+USAGE: sigpilot skill install [--target <auto|all|claude|codex|cursor|agents|DIR>] [--force] [--json]
+
+OPTIONS:
+  -t, --target <SPEC>  Target agent or custom skills directory (repeatable; default: auto)
+      --force          Replace existing symlinks when installing
+      --json           Emit structured JSON output"
+                        );
+                        return Ok(());
+                    }
+                    "-t" | "--target" => {
+                        let raw = take_value(rest, &mut i, "--target")?;
+                        for part in raw.split(',').filter(|s| !s.trim().is_empty()) {
+                            targets.push(SkillTarget::parse(part));
+                        }
+                    }
+                    "--force" => force = true,
+                    "--json" => json_out = true,
+                    other => bail!("unknown option '{other}' for `sigpilot skill install`"),
+                }
+                i += 1;
+            }
+            let report = install_skill(&targets, force)?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            for e in &report.entries {
+                if let Some(note) = &e.note {
+                    println!(
+                        "  [{:<15}] {:<8} {} ({})",
+                        e.status,
+                        e.agent,
+                        e.skill_file.display(),
+                        note
+                    );
+                } else {
+                    println!(
+                        "  [{:<15}] {:<8} {}",
+                        e.status,
+                        e.agent,
+                        e.skill_file.display()
+                    );
+                }
+            }
+            Ok(())
+        }
+        other => bail!(
+            "unknown `sigpilot skill` subcommand '{other}'; expected print, status, or install"
+        ),
     }
 }

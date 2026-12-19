@@ -26,7 +26,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/sigpilot-mcp-bridge"],
+    "externalBin": ["binaries/sigpilot-mcp-bridge", "binaries/sigpilot"],
     "icon": ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
     "resources": {
       "../resources/bitstreams": "resources/bitstreams",

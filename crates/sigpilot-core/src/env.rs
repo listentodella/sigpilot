@@ -11,7 +11,10 @@
 //! constants such as `PXLOGIC_WCH_VID` describe the PXLogic device itself and
 //! intentionally keep their prefix — see `docs/rename-plan.md`.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 /// Prefix for the current product-level environment variables.
 pub const ENV_PREFIX: &str = "SIGPILOT_";
@@ -110,9 +113,62 @@ pub fn is_running_from_workspace() -> bool {
     exe_canon.starts_with(&workspace_canon)
 }
 
+/// Ancestor directories of both the invoked executable path and its symlink-resolved
+/// canonical path, plus standard packaged sibling resource prefixes (e.g. Linux `.deb`
+/// `/usr/lib/SigPilot` when invoked from `/usr/bin/sigpilot`).
+///
+/// This allows a symlink such as `~/.local/bin/sigpilot -> .../SigPilot.app/Contents/MacOS/sigpilot`
+/// or `~/.local/bin/sigpilot -> ~/.local/share/sigpilot/cli/sigpilot` to locate sibling
+/// `resources/{firmware,bitstreams,native}` without duplicating them.
+pub fn current_exe_ancestors(max_depth: usize) -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let canonical = std::fs::canonicalize(&exe).ok();
+    exe_ancestors_for_paths(&exe, canonical.as_deref(), max_depth)
+}
+
+fn exe_ancestors_for_paths(raw: &Path, canonical: Option<&Path>, max_depth: usize) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // Prefer canonical target ancestors first so symlinks into a bundle find that bundle's resources first.
+    if let Some(canon) = canonical {
+        for ancestor in canon.ancestors().skip(1).take(max_depth) {
+            dirs.push(ancestor.to_path_buf());
+            if ancestor.ends_with("bin") {
+                if let Some(prefix) = ancestor.parent() {
+                    dirs.push(prefix.join("lib/SigPilot"));
+                    dirs.push(prefix.join("lib/sigpilot"));
+                    dirs.push(prefix.join("share/sigpilot"));
+                }
+            }
+        }
+    }
+    for ancestor in raw.ancestors().skip(1).take(max_depth) {
+        dirs.push(ancestor.to_path_buf());
+    }
+    let mut deduped = Vec::new();
+    for dir in dirs {
+        if !deduped.contains(&dir) {
+            deduped.push(dir);
+        }
+    }
+    deduped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exe_ancestors_prefers_canonical_bundle_and_adds_fhs_prefixes() {
+        let raw = Path::new("/home/user/.local/bin/sigpilot");
+        let canon = Path::new("/opt/sigpilot/bin/sigpilot");
+        let ancestors = exe_ancestors_for_paths(raw, Some(canon), 4);
+        assert_eq!(ancestors[0], PathBuf::from("/opt/sigpilot/bin"));
+        assert!(ancestors.contains(&PathBuf::from("/opt/sigpilot/lib/SigPilot")));
+        assert!(ancestors.contains(&PathBuf::from("/opt/sigpilot/share/sigpilot")));
+        assert!(ancestors.contains(&PathBuf::from("/home/user/.local/bin")));
+    }
 
     #[test]
     fn prefers_the_new_name_when_both_are_set() {

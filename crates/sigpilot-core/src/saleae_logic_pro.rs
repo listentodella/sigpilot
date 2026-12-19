@@ -241,9 +241,7 @@ fn candidate_firmware_dirs() -> Vec<PathBuf> {
         bases.push(workspace_root.to_path_buf());
     }
     bases.push(manifest_dir);
-    if let Ok(exe) = std::env::current_exe() {
-        bases.extend(exe.ancestors().take(8).map(Path::to_path_buf));
-    }
+    bases.extend(crate::current_exe_ancestors(8));
 
     let mut dirs = Vec::new();
     if !crate::is_running_from_workspace() {

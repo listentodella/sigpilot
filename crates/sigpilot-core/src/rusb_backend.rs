@@ -1994,10 +1994,8 @@ fn bitstream_search_dirs() -> Vec<PathBuf> {
         push_relative_resource_dirs(&mut dirs, workspace_root);
     }
 
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().take(8) {
-            push_relative_resource_dirs(&mut dirs, ancestor);
-        }
+    for ancestor in crate::current_exe_ancestors(8) {
+        push_relative_resource_dirs(&mut dirs, &ancestor);
     }
 
     for data_dir in crate::user_data_dirs() {
@@ -2024,10 +2022,8 @@ fn firmware_search_dirs() -> Vec<PathBuf> {
     if let Some(workspace_root) = manifest_dir.parent().and_then(Path::parent) {
         push_relative_firmware_dirs(&mut dirs, workspace_root);
     }
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().take(8) {
-            push_relative_firmware_dirs(&mut dirs, ancestor);
-        }
+    for ancestor in crate::current_exe_ancestors(8) {
+        push_relative_firmware_dirs(&mut dirs, &ancestor);
     }
     for data_dir in crate::user_data_dirs() {
         dirs.push(data_dir.join("firmware"));

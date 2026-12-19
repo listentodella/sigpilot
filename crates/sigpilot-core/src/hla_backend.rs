@@ -303,11 +303,10 @@ impl HlaDecoder {
     pub fn discover() -> Result<Self> {
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut roots = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                roots.push(dir.join("../Resources/resources/native"));
-                roots.push(dir.join("resources/native"));
-            }
+        for ancestor in crate::current_exe_ancestors(4) {
+            roots.push(ancestor.join("Resources/resources/native"));
+            roots.push(ancestor.join("resources/native"));
+            roots.push(ancestor.join("native"));
         }
         if crate::is_running_from_workspace() {
             roots.push(workspace.join("resources/native"));

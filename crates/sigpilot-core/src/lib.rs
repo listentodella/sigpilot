@@ -54,8 +54,8 @@ pub use decoder_backend::{
 pub use device::{DeviceDescriptor, DeviceDriver, DeviceRegistry, DriverIsolation};
 pub use error::{CoreError, Result};
 pub use env::{
-    is_running_from_workspace, primary_user_data_dir, product_env, product_env_string,
-    user_data_dirs, ENV_PREFIX, LEGACY_ENV_PREFIX,
+    current_exe_ancestors, is_running_from_workspace, primary_user_data_dir, product_env,
+    product_env_string, user_data_dirs, ENV_PREFIX, LEGACY_ENV_PREFIX,
 };
 pub use fake::FakeBackend;
 pub use models::{

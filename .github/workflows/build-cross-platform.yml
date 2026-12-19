@@ -206,10 +206,12 @@ jobs:
           New-Item -ItemType Directory -Path $portableRoot | Out-Null
           Copy-Item -LiteralPath $executable -Destination (Join-Path $portableRoot "SigPilot.exe")
           Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot-mcp-bridge.exe") -Destination $portableRoot
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination $portableRoot
           Copy-Item -LiteralPath "resources" -Destination $portableRoot -Recurse
 
           $requiredPaths = @(
             "sigpilot-mcp-bridge.exe",
+            "sigpilot.exe",
             "resources/bitstreams/hspi_ddr.bin",
             "resources/bitstreams/hspi_ddr_RST.bin",
             "resources/native/sigrok-analyzer-sidecar/sigpilot-sigrok-sidecar.exe",
@@ -230,23 +232,38 @@ jobs:
         run: |
           $portableRoot = "target/x86_64-pc-windows-msvc/release/portable"
           node scripts/smoke-native-runtime.mjs "$portableRoot/resources/native"
+          & "$portableRoot/sigpilot.exe" --version
+          & "$portableRoot/sigpilot.exe" devices --json | Out-Null
 
-      - name: Archive Windows portable bundle
+      - name: Archive Windows portable and standalone CLI bundles
         shell: pwsh
         run: |
           $releaseRoot = "target/x86_64-pc-windows-msvc/release"
           $portableRoot = Join-Path $releaseRoot "portable"
+          $cliStage = Join-Path $releaseRoot "cli-stage"
           $bundleRoot = Join-Path $releaseRoot "bundle"
           $archive = Join-Path $bundleRoot "sigpilot-windows-x64-portable.zip"
+          $cliArchive = Join-Path $bundleRoot "sigpilot-cli-windows-x64.zip"
           New-Item -ItemType Directory -Path $bundleRoot -Force | Out-Null
           Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $cliArchive -Force -ErrorAction SilentlyContinue
           Compress-Archive -Path "$portableRoot/*" -DestinationPath $archive -CompressionLevel Optimal
+
+          Remove-Item -LiteralPath $cliStage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path (Join-Path $cliStage "resources") -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination $cliStage
+          Copy-Item -LiteralPath "resources/bitstreams" -Destination (Join-Path $cliStage "resources") -Recurse
+          Copy-Item -LiteralPath "resources/firmware" -Destination (Join-Path $cliStage "resources") -Recurse
+          Copy-Item -LiteralPath "resources/native" -Destination (Join-Path $cliStage "resources") -Recurse
+          Compress-Archive -Path "$cliStage/*" -DestinationPath $cliArchive -CompressionLevel Optimal
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
           name: sigpilot-windows-x64-portable
-          path: target/x86_64-pc-windows-msvc/release/bundle/sigpilot-windows-x64-portable.zip
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/sigpilot-windows-x64-portable.zip
+            target/x86_64-pc-windows-msvc/release/bundle/sigpilot-cli-windows-x64.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -364,7 +381,24 @@ jobs:
           test -n "$packaged_sidecar"
           packaged_root="$(dirname "$packaged_sidecar")"
           test -f "$(find squashfs-root -type f -name hspi_ddr.bin -print -quit)"
+          test -f "$(find squashfs-root -type f -name sigpilot -print -quit)"
           node "$GITHUB_WORKSPACE/scripts/smoke-native-runtime.mjs" "$(dirname "$packaged_root")"
+
+      - name: Package standalone Linux CLI archive
+        run: |
+          set -euo pipefail
+          release_root="target/x86_64-unknown-linux-gnu/release"
+          bundle_root="$release_root/bundle"
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/resources"
+          cp "$release_root/sigpilot" "$stage/sigpilot"
+          chmod 755 "$stage/sigpilot"
+          cp -R resources/bitstreams resources/firmware resources/native "$stage/resources/"
+          "$stage/sigpilot" --version
+          "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
+          "$stage/sigpilot" skill print | grep -q '^name: sigpilot-cli$'
+          tar -C "$stage" -czf "$bundle_root/sigpilot-cli-linux-x64.tar.gz" sigpilot resources
+          rm -rf "$stage"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7
@@ -373,6 +407,7 @@ jobs:
           path: |
             target/x86_64-unknown-linux-gnu/release/bundle/sigpilot-linux-x64.AppImage
             target/x86_64-unknown-linux-gnu/release/bundle/sigpilot-linux-x64.deb
+            target/x86_64-unknown-linux-gnu/release/bundle/sigpilot-cli-linux-x64.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -475,20 +510,35 @@ jobs:
             | jq -e '.backend == "saleae_native" and (.frames | length) > 0'
           node scripts/smoke-native-runtime.mjs "$(dirname "$(dirname "$sidecar")")"
 
-      - name: Name macOS artifact
+      - name: Name macOS artifact and standalone CLI archive
         run: |
           set -euo pipefail
-          bundle_root="target/${{ matrix.target }}/release/bundle"
+          release_root="target/${{ matrix.target }}/release"
+          bundle_root="$release_root/bundle"
           app="$(find "$bundle_root/macos" -maxdepth 1 -name '*.app' -print -quit)"
           test -n "$app"
+          test -x "$app/Contents/MacOS/sigpilot"
           ditto -c -k --sequesterRsrc --keepParent \
             "$app" "$bundle_root/sigpilot-macos-${{ matrix.arch }}.app.zip"
+
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/resources"
+          cp "$release_root/sigpilot" "$stage/sigpilot"
+          chmod 755 "$stage/sigpilot"
+          cp -R resources/bitstreams resources/firmware resources/native "$stage/resources/"
+          "$stage/sigpilot" --version
+          "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
+          "$stage/sigpilot" skill print | grep -q '^name: sigpilot-cli$'
+          tar -C "$stage" -czf "$bundle_root/sigpilot-cli-macos-${{ matrix.arch }}.tar.gz" sigpilot resources
+          rm -rf "$stage"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v7
         with:
           name: sigpilot-macos-${{ matrix.arch }}
-          path: target/${{ matrix.target }}/release/bundle/sigpilot-macos-${{ matrix.arch }}.app.zip
+          path: |
+            target/${{ matrix.target }}/release/bundle/sigpilot-macos-${{ matrix.arch }}.app.zip
+            target/${{ matrix.target }}/release/bundle/sigpilot-cli-macos-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           retention-days: 30
 

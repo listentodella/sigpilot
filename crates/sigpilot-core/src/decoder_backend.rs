@@ -3806,10 +3806,8 @@ fn decoder_resource_search_paths(subdir: &str, relative: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let in_workspace = crate::is_running_from_workspace();
 
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().take(8) {
-            push_bundled_native_candidate(&mut paths, ancestor, subdir, relative);
-        }
+    for ancestor in crate::current_exe_ancestors(8) {
+        push_bundled_native_candidate(&mut paths, &ancestor, subdir, relative);
     }
     if !in_workspace {
         for data_dir in crate::user_data_dirs() {
@@ -3935,10 +3933,8 @@ fn saleae_runtime_search_dirs() -> Vec<PathBuf> {
     let in_workspace = crate::is_running_from_workspace();
 
     if !in_workspace {
-        if let Ok(exe) = std::env::current_exe() {
-            for ancestor in exe.ancestors().take(8) {
-                push_saleae_runtime_candidates(&mut candidates, ancestor);
-            }
+        for ancestor in crate::current_exe_ancestors(8) {
+            push_saleae_runtime_candidates(&mut candidates, &ancestor);
         }
         for data_dir in crate::user_data_dirs() {
             candidates.push(
@@ -3962,10 +3958,8 @@ fn saleae_runtime_search_dirs() -> Vec<PathBuf> {
     }
 
     if in_workspace {
-        if let Ok(exe) = std::env::current_exe() {
-            for ancestor in exe.ancestors().take(8) {
-                push_saleae_runtime_candidates(&mut candidates, ancestor);
-            }
+        for ancestor in crate::current_exe_ancestors(8) {
+            push_saleae_runtime_candidates(&mut candidates, &ancestor);
         }
         for data_dir in crate::user_data_dirs() {
             candidates.push(

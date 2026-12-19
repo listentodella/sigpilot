@@ -31,3 +31,4 @@ BIN_SIZE="$(stat -c%s "$BIN_DIR/sigpilot" 2>/dev/null || wc -c < "$BIN_DIR/sigpi
 echo "==> Installed $BIN_DIR/sigpilot ($BIN_SIZE bytes)"
 "$BIN_DIR/sigpilot" --version
 "$BIN_DIR/sigpilot" devices
+echo "Tip: run \`sigpilot skill install\` to install the embedded Agent skill for Claude Code / Codex / Cursor."
