@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/listentodella/sigpilot/releases">下载</a> ·
   <a href="#快速体验">快速体验</a> ·
+  <a href="#无头-cli-与-agent-skill">无头 CLI 与 Skill</a> ·
   <a href="#硬件与平台">硬件与平台</a> ·
   <a href="#参与共建">参与共建</a>
 </p>
@@ -40,10 +41,11 @@ SigPilot 希望把这些操作放在同一个桌面工作台里，并逐步让�
 | 读协议 | 解码气泡、结果表、搜索与跳转；串口、I²C、SPI、CAN 等协议后端 |
 | 协议内容触发 | 桌面 Stream 采集实时匹配 UART 字节序列、I²C 地址/数据/NACK、SPI 数值序列；按样点保留触发前后波形，提供等待与内存上限；[配置与使用](docs/protocol-trigger.md) |
 | 做测量 | 交互式测量、区间测量、时间标记与注释 |
-| 保存与分享 | `.pxl` 工作区、`.pxcap` 采集文件、`.sr` / VCD 导出、截图与诊断日志 |
+| 保存与分享 | 统一无损稀疏 `.sigcap`、`.pxl` 工作区、`.pxcap` 采集文件，纯 Rust `.sal`（Saleae Logic 2）读写互转，`.sr` / VCD 导出、截图与诊断日志 |
 | 调整工作台 | 中文 / English、5 个内置主题、自定义主题与通道配色 |
 | 无硬件试用 | 演示数字与模拟信号，按已配置解码器生成可分析的数据 |
-| AI 助手接入 | 独立 AI / MCP 侧栏、Codex/Claude Code 注册命令、Cursor 安装入口、统一的本机 HTTP 地址与 OAuth 授权、连接自检和 stdio 兼容桥；[MCP 设备采集](docs/mcp-capture.md)：枚举、能力查询、启动/停止、独立采集标签与控制权限；MCP 分析：精确测量、协议检索/关联、电平与序列回放、离线触发能力编译、四类标记/撤销、共享解码配置、多通道时序、完整结果保存、派生采集及报告导出；[接入说明及当前限制](docs/mcp.md) |
+| 无头 CLI 与 Agent Skill | 独立 `sigpilot` 命令行工具，无需启动桌面 GUI 即可完成多品牌硬件采集（`.sigcap`）、SPI/I²C/UART 原生 LLA + Python HLA 解码、时序/边沿测量与格式互转；内置 `sigpilot skill install` 一键为 Claude Code / Codex / Cursor 安装版本匹配的 Agent 技能；[查看用法](#无头-cli-与-agent-skill) |
+| AI 助手接入（桌面 MCP） | 独立 AI / MCP 侧栏、Codex/Claude Code 注册命令、Cursor 安装入口、统一的本机 HTTP 地址与 OAuth 授权、连接自检和 stdio 兼容桥；[MCP 设备采集](docs/mcp-capture.md)：枚举、能力查询、启动/停止、独立采集标签与控制权限；MCP 分析：精确测量、协议检索/关联、电平与序列回放、离线触发能力编译、四类标记/撤销、共享解码配置、多通道时序、完整结果保存、派生采集及报告导出；[接入说明及当前限制](docs/mcp.md) |
 | 运行命令行工具 | 桌面内嵌真实终端，悬浮置顶、拖动与调整大小，收起为按钮后保留 shell 会话；启动用户默认 shell，用户自行运行已有 CLI；[终端使用说明](docs/floating-terminal.md) |
 | 浏览器直连（开发预览，暂未公开部署） | PXLogic 本机 USB 授权与缓冲采集、波形游标和边沿跳转、保存 .pxcap；[启动与系统驱动](docs/webusb.md) |
 | 远程访问 | 局域网 / VPN 浏览器工作台，独立视口、共享精确标记、UART/I²C/SPI 查询、文件保存及经授权的远程采集；[开启与连接](docs/remote-workbench.md)，[Web / WebUSB roadmap](docs/web-roadmap.md) |
@@ -84,13 +86,85 @@ pnpm dev
 
 打开终端显示的地址，默认是 `http://127.0.0.1:1420`。浏览器模式使用演示后端，可体验波形、解码结果与主题；**不提供原生 USB 采集或真实 sidecar 执行**。要在浏览器连接本机 PXLogic，请运行 `pnpm dev:webusb`，打开 `http://127.0.0.1:1421/`。详见 [WebUSB 本地工作台](docs/webusb.md)。
 
+## 无头 CLI 与 Agent Skill
+
+除了桌面端与 MCP 协同模式外，SigPilot 还提供独立的无头命令行工具 **`sigpilot`**（`crates/sigpilot-cli`），适用于 **AI Agent 托管抓包分析、无桌面环境（SSH/Linux 服务器）调试以及自动化测试脚本**——无需打开桌面 GUI，也无需停留在 SigPilot 源码仓库内。
+
+### 核心能力与常用命令
+
+所有命令均支持 `--json` 结构化输出，采集默认保存为全品牌统一的无损稀疏格式 **`.sigcap`**，并可直接读写或互转 `.sal`（纯 Rust 实现，无官方重型运行时依赖）、`.vcd`、`.sr`、`.pxl`、`.pxcap`：
+
+```bash
+# 1. 枚举已连接的逻辑分析仪与硬件能力（Saleae / Kingst / PXLogic / Demo）
+sigpilot devices --caps --json
+
+# 2. 无头抓包到 .sigcap，并返回各通道跳变次数、占空比与信号健康告警
+sigpilot capture \
+  --rate 50M --duration 500ms --channels 0-3 --threshold 3.3 \
+  --label 0=SCLK,1=MOSI,2=MISO,3=CS \
+  --out /tmp/capture.sigcap --json
+
+# 3. 协议解码（Saleae Native LLA + 可选 Python HLA），摘要上屏、全量落盘 JSONL
+sigpilot decode /tmp/capture.sigcap \
+  --protocol spi --sclk 0 --mosi 1 --miso 2 --cs 3 --mode 0 \
+  --hla qmi8660 --out-frames /tmp/frames.jsonl --limit 20 --json
+
+# 4. 精确时序、脉宽/频率与边沿时间戳查询
+sigpilot info /tmp/capture.sigcap --json
+sigpilot measure /tmp/capture.sigcap --channel 0 --json
+sigpilot edges /tmp/capture.sigcap --channel 3 --direction falling --limit 30 --json
+
+# 5. 纯 Rust 格式互转与本地 Python HLA 管理
+sigpilot convert /tmp/capture.sigcap /tmp/capture.sal   # 导出给 Saleae Logic 2
+sigpilot convert /tmp/capture.sigcap /tmp/capture.vcd   # 导出给 GTKWave
+sigpilot convert /tmp/capture.sigcap /tmp/capture.sr    # 导出给 PulseView / sigrok
+sigpilot hla list --json
+sigpilot hla install /path/to/extension-dir --name qmi8660
+```
+
+> 没有物理硬件时，传入 `--device demo` 即可走通完整的采集、解码与转换链路。
+
+### 内置 AI Agent Skill（零配置自安装）
+
+`sigpilot` 二进制内置了与当前版本严格匹配的 `SKILL.md`（定义设备探测、信号健康检查、协议解码与格式导出 SOP）。安装好 CLI 后，可在任意目录执行：
+
+```bash
+# 查看 Claude Code / Codex / Cursor / ~/.agents/skills 的当前安装状态
+sigpilot skill status
+
+# 自动安装到本机已检测到的 Agent 技能目录（默认保留已有软链接托管，不覆盖）
+sigpilot skill install
+
+# 或指定目标（auto / all / claude / codex / cursor / agents / 自定义路径）
+sigpilot skill install --target claude,codex
+sigpilot skill print   # 直接输出内置 SKILL.md 内容
+```
+
+### 安装方式
+
+运行时资源（固件、FPGA bitstream、Saleae 原生 LLA sidecar、Python HLA 宿主）会自动从可执行文件真实路径旁的 `resources/` 或 `~/.local/share/sigpilot/` 解析（支持软链接调用，零重复拷贝；可用 `SIGPILOT_HOME` 覆盖）。
+
+- **从源码一键构建安装（当前仓库推荐）**：
+  ```bash
+  ./tools/install-cli.sh
+  sigpilot skill install
+  ```
+  会将 release 版 `sigpilot` 安装到 `~/.local/bin/sigpilot`，并将运行时资源同步到 `~/.local/share/sigpilot/`。
+- **独立预编译包安装（无需克隆仓库）**：
+  后续包含 `sigpilot-cli-*` 产物的 Release 发布后，可使用 [tools/install-sigpilot-cli.sh](tools/install-sigpilot-cli.sh) 一键安装预编译包并创建软链接：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/listentodella/sigpilot/main/tools/install-sigpilot-cli.sh | sh -s -- --with-skill
+  ```
+  桌面端打包（Windows 便携包、Linux `.AppImage`/`.deb`、macOS `.app`）也会一并内嵌 `sigpilot` sidecar，与桌面端共用同一份 `resources/`。
+
 ## 硬件与平台
 
 项目面向多种设备，但「能发现 USB 设备」「能准备设备」「能稳定采集」是不同的验证阶段。
 
 | 设备 | 当前状态与要求 |
 | --- | --- |
-| 演示设备 | 无需硬件；适合先体验和开发界面 |
+| 演示设备 | 无需硬件；适合先体验界面、无头 CLI 与协议解码 |
+| Saleae Logic Pro 16 | 已实现 USB 直连固件加载、FPGA 配置与数字采集（已在 Linux 实机验证）；随包提供非 MSO 固件/bitstream（见 [固件来源说明](resources/firmware/saleae/PROVENANCE.md) 与 [硬件 bring-up 记录](docs/saleae-hardware-bringup.md)） |
 | PXLogic | 已接入准备与采集流程，Windows 已有实际使用验证；其他系统、板型和采集设置欢迎补充验证 |
 | Kingst LA2016 / LA 系列 | 已有识别、固件准备与采集实现；需要用户提供匹配的 Kingst 固件，具体型号、板卡修订和系统组合仍需实测 |
 | 其他逻辑分析仪 | 欢迎增加独立驱动和验证记录；不是所有 USB 逻辑分析仪都能即插即用 |
@@ -165,9 +239,10 @@ pnpm build
 | `src` | React 工作台、波形 Canvas、解码气泡与设置 |
 | `src-tauri` | 桌面窗口、系统集成、命令与事件适配 |
 | `crates/sigpilot-core` | 设备驱动、采集、协议与 sidecar 适配 |
+| `crates/sigpilot-cli` | 无头多品牌 CLI（`sigpilot`）、内置 Agent Skill 自安装与 HLA 注册表 |
 | `crates/sigpilot-graph` | 稀疏边沿索引、视口帧与分析缓存 |
 | `crates/sigpilot-waveform` | 波形 tile 与测量计算 |
-| `crates/sigpilot-file` | 采集、工作区和文件导出 |
+| `crates/sigpilot-file` | `.sigcap` / `.sal` / `.pxl` / `.pxcap` / `.vcd` / `.sr` 读写与导出 |
 | `native` / `vendor` | 原生解码 sidecar、兼容运行时与第三方源代码 |
 | `tests` / `testdata` | 前端逻辑回归与解码 fixture |
 
