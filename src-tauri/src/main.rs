@@ -1198,11 +1198,11 @@ fn open_capture(
     state: State<'_, AppState>,
 ) -> CommandResult<OpenCaptureResult> {
     let source_path = PathBuf::from(&path);
-    if source_path
+    let extension = source_path
         .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pxl"))
-    {
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase());
+    if matches!(extension.as_deref(), Some("pxl")) {
         let project = sigpilot_file::open_pxl(source_path).map_err(to_string)?;
         let summary = match project.capture {
             sigpilot_file::PxlogicProjectCapture::Packed(capture) => {
@@ -1237,6 +1237,28 @@ fn open_capture(
         });
     }
 
+    if matches!(extension.as_deref(), Some("sigcap" | "sal")) {
+        let loaded = if extension.as_deref() == Some("sigcap") {
+            sigpilot_file::open_sigcap(source_path).map_err(to_string)?
+        } else {
+            sigpilot_file::open_sal(source_path).map_err(to_string)?
+        };
+        let summary = sparse_capture_summary(&loaded.capture);
+        state
+            .session(&session_id)?
+            .replace_sparse_capture(loaded.capture)
+            .map_err(to_string)?;
+        state
+            .workbench
+            .restore_annotations(&session_id, &loaded.session)
+            .map_err(to_string)?;
+        state.remote_events.publish(serde_json::json!({"kind":"capture_imported","session_id":session_id}));
+        return Ok(OpenCaptureResult {
+            summary,
+            saleae_session: Some(loaded.session),
+        });
+    }
+
     let capture = sigpilot_file::open_pxcap(source_path).map_err(to_string)?;
     let summary = CaptureSummary {
         metadata: capture.metadata.clone(),
@@ -1263,22 +1285,44 @@ fn save_capture(
 ) -> CommandResult<()> {
     let session = state.existing_session(&session_id)?;
     let path = PathBuf::from(path);
-    if path
+    let extension = path
         .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pxl"))
-    {
-        return state.workbench.save_project(
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("pxl") => state.workbench.save_project(
             &session_id,
             &path,
             saleae_session.unwrap_or_default(),
-        );
+        ),
+        Some("sigcap") => {
+            let metadata = saleae_session.unwrap_or_default();
+            if let Some(sparse) = session.sparse_capture() {
+                sigpilot_file::save_sigcap(&path, &sparse, &metadata).map_err(to_string)
+            } else if let Some(packed) = session.capture() {
+                sigpilot_file::save_sigcap_from_packed(&path, &packed, &metadata).map_err(to_string)
+            } else {
+                Err("no capture is loaded".to_string())
+            }
+        }
+        Some("sal") => {
+            let metadata = saleae_session.unwrap_or_default();
+            if let Some(sparse) = session.sparse_capture() {
+                sigpilot_file::export_sal(&path, &sparse, &metadata).map_err(to_string)
+            } else if let Some(packed) = session.capture() {
+                let sparse = sigpilot_file::capture_to_sparse(&packed).map_err(to_string)?;
+                sigpilot_file::export_sal(&path, &sparse, &metadata).map_err(to_string)
+            } else {
+                Err("no capture is loaded".to_string())
+            }
+        }
+        _ => {
+            let capture = session
+                .capture()
+                .ok_or_else(|| "this save format requires a packed capture".to_string())?;
+            sigpilot_file::save_pxcap(path, &capture).map_err(to_string)
+        }
     }
-
-    let capture = session
-        .capture()
-        .ok_or_else(|| "this save format requires a packed capture".to_string())?;
-    sigpilot_file::save_pxcap(path, &capture).map_err(to_string)
 }
 
 #[tauri::command]
@@ -1289,15 +1333,25 @@ fn export_capture(
     state: State<'_, AppState>,
 ) -> CommandResult<()> {
     let session = state.existing_session(&session_id)?;
-    let capture = session
-        .capture()
-        .ok_or_else(|| "this export format requires a packed capture".to_string())?;
-    match format {
-        ExportFormat::Pxcap => sigpilot_file::save_pxcap(PathBuf::from(path), &capture),
-        ExportFormat::Sr => sigpilot_file::export_sr(PathBuf::from(path), &capture),
-        ExportFormat::Vcd => sigpilot_file::export_vcd(PathBuf::from(path), &capture),
+    let path = PathBuf::from(path);
+    if let Some(capture) = session.capture() {
+        return match format {
+            ExportFormat::Pxcap => sigpilot_file::save_pxcap(path, &capture),
+            ExportFormat::Sr => sigpilot_file::export_sr(path, &capture),
+            ExportFormat::Vcd => sigpilot_file::export_vcd(path, &capture),
+        }
+        .map_err(to_string);
     }
-    .map_err(to_string)
+    if let Some(sparse) = session.sparse_capture() {
+        return match format {
+            ExportFormat::Pxcap => {
+                Err("this export format requires a packed capture".to_string())
+            }
+            ExportFormat::Sr => sigpilot_file::export_sr_sparse(path, &sparse).map_err(to_string),
+            ExportFormat::Vcd => sigpilot_file::export_vcd_sparse(path, &sparse).map_err(to_string),
+        };
+    }
+    Err("no capture is loaded".to_string())
 }
 
 #[tauri::command]

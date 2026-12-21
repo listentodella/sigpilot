@@ -11,8 +11,8 @@ use sigpilot_core::{CaptureMetadata, SparseCaptureData, SparseDigitalChannel};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{
-    export_channels, validate_sparse_project_capture, FileError, Result, SaleaeSessionMetadata,
-    SigcapFile,
+    export_channels, validate_archive_budget, validate_compressed_budget,
+    validate_sparse_project_capture, FileError, Result, SaleaeSessionMetadata, SigcapFile,
 };
 
 const SALEAE_DIGITAL_MAGIC: &[u8; 8] = b"<SALEAE>";
@@ -132,6 +132,20 @@ pub fn open_sal(path: impl AsRef<Path>) -> Result<SigcapFile> {
     let path = path.as_ref();
     let file = File::open(path)?;
     let mut zip = ZipArchive::new(file)?;
+    read_sal_archive(path, &mut zip)
+}
+
+/// Bounded variant of [`open_sal`] enforcing compressed/uncompressed archive size limits.
+pub fn open_sal_bounded(path: impl AsRef<Path>, max_bytes: u64) -> Result<SigcapFile> {
+    let path = path.as_ref();
+    let file = File::open(path)?;
+    validate_compressed_budget(&file, max_bytes)?;
+    let mut zip = ZipArchive::new(file)?;
+    validate_archive_budget(&mut zip, max_bytes)?;
+    read_sal_archive(path, &mut zip)
+}
+
+fn read_sal_archive(path: &Path, zip: &mut ZipArchive<File>) -> Result<SigcapFile> {
 
     let meta_value: Value = {
         let mut entry = zip

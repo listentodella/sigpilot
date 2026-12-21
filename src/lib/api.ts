@@ -1558,7 +1558,11 @@ export function saveCapture(
   saleaeSession?: SaleaeSessionMetadata,
 ): Promise<void> {
   const remote = currentRemoteRuntime();
-  if (remote) return remote.save(sessionId, path, "pxl", saleaeSession);
+  if (remote) {
+    const ext = path.split(".").pop()?.toLowerCase();
+    const format = ext === "sigcap" || ext === "sal" ? ext : "pxl";
+    return remote.save(sessionId, path, format, saleaeSession);
+  }
   if (isWebUsbRuntime() && webUsbDemoSessions.has(sessionId)) {
     saveWebUsbDemoCapture(sessionId);
     return Promise.resolve();

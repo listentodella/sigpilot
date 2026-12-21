@@ -797,6 +797,8 @@ async fn export(State(s): State<Arc<Service>>, Path((id, format)): Path<(String,
 async fn download_capture(s: Arc<Service>, id: String, format: String, input: Option<Download>) -> Response {
     let filename = match format.as_str() {
         "pxl" => "attachment; filename=\"sigpilot-capture.pxl\"",
+        "sigcap" => "attachment; filename=\"sigpilot-capture.sigcap\"",
+        "sal" => "attachment; filename=\"sigpilot-capture.sal\"",
         "pxcap" => "attachment; filename=\"sigpilot-capture.pxcap\"",
         "sr" => "attachment; filename=\"sigpilot-capture.sr\"",
         "vcd" => "attachment; filename=\"sigpilot-capture.vcd\"",
@@ -818,16 +820,46 @@ async fn download_capture(s: Arc<Service>, id: String, format: String, input: Op
         }
         if format == "pxl" {
             s.workbench.save_project(&id, &path.0, metadata)?;
-        } else {
-            let capture = graph(&s, &id)?.capture().ok_or_else(|| "This format requires a packed capture".to_owned())?;
-            if capture.samples.len() > 128 * 1024 * 1024 || (format == "vcd" && capture.samples.len() > 1024 * 1024) {
-                return Err("Capture exceeds the export budget for this format; trim it first".into());
+        } else if format == "sigcap" || format == "sal" {
+            let g = graph(&s, &id)?;
+            if let Some(sparse) = g.sparse_capture() {
+                if format == "sigcap" {
+                    sigpilot_file::save_sigcap(&path.0, &sparse, &metadata)
+                } else {
+                    sigpilot_file::export_sal(&path.0, &sparse, &metadata)
+                }
+                .map_err(|error| error.to_string())?;
+            } else if let Some(packed) = g.capture() {
+                if format == "sigcap" {
+                    sigpilot_file::save_sigcap_from_packed(&path.0, &packed, &metadata)
+                } else {
+                    let sparse = sigpilot_file::capture_to_sparse(&packed).map_err(|error| error.to_string())?;
+                    sigpilot_file::export_sal(&path.0, &sparse, &metadata)
+                }
+                .map_err(|error| error.to_string())?;
+            } else {
+                return Err("No capture is loaded".into());
             }
-            match format.as_str() {
-                "pxcap" => sigpilot_file::save_pxcap(&path.0, &capture),
-                "sr" => sigpilot_file::export_sr(&path.0, &capture),
-                _ => sigpilot_file::export_vcd(&path.0, &capture),
-            }.map_err(|error| error.to_string())?;
+        } else {
+            let g = graph(&s, &id)?;
+            if let Some(capture) = g.capture() {
+                if capture.samples.len() > 128 * 1024 * 1024 || (format == "vcd" && capture.samples.len() > 1024 * 1024) {
+                    return Err("Capture exceeds the export budget for this format; trim it first".into());
+                }
+                match format.as_str() {
+                    "pxcap" => sigpilot_file::save_pxcap(&path.0, &capture),
+                    "sr" => sigpilot_file::export_sr(&path.0, &capture),
+                    _ => sigpilot_file::export_vcd(&path.0, &capture),
+                }.map_err(|error| error.to_string())?;
+            } else if let Some(sparse) = g.sparse_capture() {
+                match format.as_str() {
+                    "sr" => sigpilot_file::export_sr_sparse(&path.0, &sparse).map_err(|error| error.to_string())?,
+                    "vcd" => sigpilot_file::export_vcd_sparse(&path.0, &sparse).map_err(|error| error.to_string())?,
+                    _ => return Err("This format requires a packed capture".to_owned()),
+                }
+            } else {
+                return Err("No capture is loaded".into());
+            }
         }
         let mut bytes = Vec::new();
         std::fs::File::open(&path.0)
@@ -888,6 +920,14 @@ async fn import_capture(s: Arc<Service>, client: Client, format: String, body: B
             "pxl" => {
                 let project = sigpilot_file::open_pxl_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
                 (project.capture, Some(project.session))
+            }
+            "sigcap" => {
+                let loaded = sigpilot_file::open_sigcap_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
+                (sigpilot_file::PxlogicProjectCapture::Sparse(loaded.capture), Some(loaded.session))
+            }
+            "sal" => {
+                let loaded = sigpilot_file::open_sal_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
+                (sigpilot_file::PxlogicProjectCapture::Sparse(loaded.capture), Some(loaded.session))
             }
             "pxcap" => {
                 let packed = sigpilot_file::open_pxcap_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;

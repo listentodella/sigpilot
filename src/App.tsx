@@ -4826,7 +4826,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     try {
       const path = await openDialog({
         multiple: false,
-        filters: [{ name: "Logic Capture", extensions: ["pxl", "pxcap"] }],
+        filters: [{ name: "Logic Capture", extensions: ["sigcap", "sal", "pxl", "pxcap"] }],
       });
       if (typeof path !== "string") return;
       sourcePath = path;
@@ -4872,6 +4872,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         defaultPath,
         filters: [
           { name: "SigPilot Project", extensions: ["pxl"] },
+          { name: "SigPilot Capture", extensions: ["sigcap"] },
+          { name: "Saleae Capture", extensions: ["sal"] },
           { name: "Sigrok Session", extensions: ["sr"] },
           { name: "Value Change Dump", extensions: ["vcd"] },
         ],
@@ -4885,7 +4887,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   async function saveSessionToPath(session: UiSession, path: string) {
     try {
       const requestedExtension = path.split(".").pop()?.toLowerCase();
-      const extension = ["pxl", "sr", "vcd"].includes(requestedExtension ?? "")
+      const extension = ["pxl", "sigcap", "sal", "sr", "vcd"].includes(requestedExtension ?? "")
         ? requestedExtension
         : "pxl";
       const outputPath = requestedExtension === extension ? path : `${path}.pxl`;

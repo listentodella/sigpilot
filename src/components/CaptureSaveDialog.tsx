@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 
 const formats = [
   { extension: "pxl", name: "SigPilot Project" },
+  { extension: "sigcap", name: "SigPilot Capture" },
+  { extension: "sal", name: "Saleae Capture" },
   { extension: "sr", name: "Sigrok Session" },
   { extension: "vcd", name: "Value Change Dump" },
 ];
@@ -16,7 +18,7 @@ export function CaptureSaveDialog({ name, onSave, onClose }: {
   const { t } = useTranslation("remote");
   const [filename, setFilename] = useState(name || "capture");
   const [extension, setExtension] = useState("pxl");
-  const base = filename.trim().replace(/\.(pxl|sr|vcd)$/i, "");
+  const base = filename.trim().replace(/\.(pxl|sigcap|sal|sr|vcd)$/i, "");
   const valid = Boolean(base) && !/[\\/]/.test(base);
   return (
     <div className="preferencesBackdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
