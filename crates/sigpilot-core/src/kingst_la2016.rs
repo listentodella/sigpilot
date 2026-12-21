@@ -1790,6 +1790,10 @@ fn kingst_open_error(error: rusb::Error) -> CoreError {
                  Kingst device; replacing its vendor driver may affect KingstVIS. Reconnect \
                  the device and refresh after correcting access",
             );
+        } else if cfg!(target_os = "linux") {
+            message.push_str(
+                "; run `sudo sigpilot udev install` (or install packaging/linux/70-sigpilot-usb.rules into /etc/udev/rules.d/)",
+            );
         } else {
             message.push_str("; check USB access permissions and close other capture applications");
         }

@@ -118,5 +118,11 @@
     "stopped_without_match": "Capture stopped without a protocol match. Captured data was retained.",
     "buffer_limit": "Capture memory limit reached without a protocol match. Captured data was retained.",
     "incomplete": "Protocol matched, but capture ended before the requested post-trigger window was complete."
-  }
+  },
+  "i3cGlitchBubbleTip": "Tip: likely narrow-glitch framing/parity error — try enabling SCL/SDA Glitch Filter (e.g. 10–20 ns) in I3C settings.",
+  "i3cGlitchMitigationHint": "Errors like this are often caused by narrow bus/probe glitches or edge bounce (current SCL glitch filter: {{currentScl}} ns). Try setting SCL Glitch Filter to {{suggestedScl}} ns in the I3C analyzer settings as a software workaround.",
+  "i3cGlitchOverlayBanner": "{{name}} found {{count}} framing/parity error(s) (possible narrow SCL glitch) · Try setting SCL Glitch Filter to {{suggestedScl}} ns in analyzer settings",
+  "jumpToFirstError": "Jump to error",
+  "dismissHint": "Dismiss hint",
+  "openAnalyzerSettings": "Open settings"
 }

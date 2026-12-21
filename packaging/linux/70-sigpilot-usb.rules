@@ -1,0 +1,16 @@
+# SigPilot USB logic analyzer permissions (PXLogic, Saleae, Kingst).
+# Grants non-root USB access to local desktop sessions (uaccess) and
+# headless/SSH users in the plugdev group (MODE="0660", GROUP="plugdev").
+
+# PXLogic (WCH USB interface)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="5237", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# PXLogic (shared V-USB VID/PID, scoped to PX manufacturer string)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16c0", ATTR{idProduct}=="05dc", ATTR{manufacturer}=="PX*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Saleae logic analyzers (bootloader and runtime USB identities)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="21a9", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# Original Saleae Logic (FX2)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0925", ATTR{idProduct}=="3881", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Kingst logic analyzers (LA2016 and siblings)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="77a1", MODE="0660", GROUP="plugdev", TAG+="uaccess"

@@ -1,7 +1,8 @@
-import { ChevronLeft, ChevronRight, Copy, Table2 } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Copy, SlidersHorizontal, Table2 } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatAnalyzerText, type UiAnalyzerInstance } from "../lib/analyzers";
+import { i3cGlitchMitigationHintForFrame } from "../lib/analyzerGlitchHint";
 import {
   analyzerFrameDetailKey,
   findAnalyzerDecodedFrame,
@@ -21,6 +22,7 @@ export function AnalyzerFrameDetail({
   detail,
   neighbors,
   onOpenInTable,
+  onOpenSettings,
   onSelectFrame,
   sampleRateHz,
 }: {
@@ -28,6 +30,7 @@ export function AnalyzerFrameDetail({
   detail: AnalyzerFrameDetailData | null;
   neighbors: AnalyzerFrameDetailNeighbors;
   onOpenInTable: (analyzerId: string, frameIndex: number) => void;
+  onOpenSettings?: (analyzerId: string) => void;
   onSelectFrame: (analyzerId: string, frameIndex: number, frame?: DecodedFrame) => void;
   sampleRateHz: number;
 }) {
@@ -45,6 +48,7 @@ export function AnalyzerFrameDetail({
   if (!detail) return null;
 
   const frame = detail.frame;
+  const glitchHint = i3cGlitchMitigationHintForFrame(analyzer, frame);
   const detailKey = analyzerFrameDetailKey(detail.analyzerId, detail.frameIndex);
   const copied = copiedKey === detailKey;
   const analyzerName = analyzer?.name ?? detail.analyzerId;
@@ -156,6 +160,29 @@ export function AnalyzerFrameDetail({
         </span>
       </div>
       <div className="analyzerFrameDetailText">{frame.label}</div>
+      {glitchHint ? (
+        <div className="analyzerFrameDetailHint" role="note">
+          <AlertTriangle size={13} className="analyzerFrameDetailHintIcon" />
+          <div className="analyzerFrameDetailHintBody">
+            <span>
+              {t("i3cGlitchMitigationHint", {
+                currentScl: glitchHint.currentSclNs,
+                suggestedScl: glitchHint.suggestedSclNs,
+              })}
+            </span>
+            {onOpenSettings ? (
+              <button
+                className="analyzerFrameDetailHintAction"
+                onClick={() => onOpenSettings(detail.analyzerId)}
+                type="button"
+              >
+                <SlidersHorizontal size={11} />
+                <span>{t("openAnalyzerSettings")}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {frame.channel_values.length > 0 ? (
         <div className="analyzerFrameDetailChannels">
           {frame.channel_values.map((value) => (

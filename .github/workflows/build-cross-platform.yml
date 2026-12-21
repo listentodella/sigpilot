@@ -382,6 +382,7 @@ jobs:
           packaged_root="$(dirname "$packaged_sidecar")"
           test -f "$(find squashfs-root -type f -name hspi_ddr.bin -print -quit)"
           test -f "$(find squashfs-root -type f -name sigpilot -print -quit)"
+          dpkg-deb -c "$GITHUB_WORKSPACE/$bundle_root/sigpilot-linux-x64.deb" | grep -q 'lib/udev/rules.d/70-sigpilot-usb.rules'
           node "$GITHUB_WORKSPACE/scripts/smoke-native-runtime.mjs" "$(dirname "$packaged_root")"
 
       - name: Package standalone Linux CLI archive
@@ -390,13 +391,15 @@ jobs:
           release_root="target/x86_64-unknown-linux-gnu/release"
           bundle_root="$release_root/bundle"
           stage="$(mktemp -d)"
-          mkdir -p "$stage/resources"
+          mkdir -p "$stage/resources/udev"
           cp "$release_root/sigpilot" "$stage/sigpilot"
           chmod 755 "$stage/sigpilot"
           cp -R resources/bitstreams resources/firmware resources/native "$stage/resources/"
+          cp packaging/linux/70-sigpilot-usb.rules "$stage/resources/udev/70-sigpilot-usb.rules"
           "$stage/sigpilot" --version
           "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
           "$stage/sigpilot" skill print | grep -q '^name: sigpilot-cli$'
+          "$stage/sigpilot" udev print | grep -q 'ATTR{idVendor}=="16c0"'
           tar -C "$stage" -czf "$bundle_root/sigpilot-cli-linux-x64.tar.gz" sigpilot resources
           rm -rf "$stage"
 

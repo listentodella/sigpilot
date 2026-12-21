@@ -1,6 +1,12 @@
 import { CSSProperties, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Crosshair, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { AnalyzerFrameRef, AnalyzerTrackWindow, WaveformTile } from "../lib/api";
 import { analyzerBubbleLayout } from "../lib/analyzerBubbleLayout";
+import {
+  detectI3cGlitchHintBanner,
+  i3cBubbleHasGlitchErrorText,
+} from "../lib/analyzerGlitchHint";
 import {
   ANALYZER_BUBBLES_PADDING_PX,
   ANALYZER_STRIP_HEIGHT_PX,
@@ -43,10 +49,12 @@ const QUOTED_HEX_LABEL_PATTERN = /^'(.+)'\s+(0x[0-9A-F]+)$/i;
 
 interface AnalyzerBubbleTrack {
   analyzerId: string;
+  analyzerTypeKey: string;
   color: string;
   displayRadix: UiAnalyzerInstance["displayRadix"];
   highlightedFrameIndex: number | null;
   key: string;
+  nativeDecoderKey: string;
   role: AnalyzerChannelRole;
   window: AnalyzerTrackWindow | null;
 }
@@ -125,6 +133,7 @@ export function AnalyzerBubblesOverlay({
   onZoomBubble,
   onAnalyzerError,
 }: AnalyzerBubblesOverlayProps) {
+  const { t: analyzerT } = useTranslation("analyzers");
   // Once the workbench has wired this session into the backend frame loop, the
   // analyzer tracks arrive on every frame — already aggregated for the viewport
   // that frame was rendered for. Reading them from the loop is what keeps the
@@ -175,6 +184,15 @@ export function AnalyzerBubblesOverlay({
     start: viewportStart,
   }));
   const [hoveredTrackKey, setHoveredTrackKey] = useState<string | null>(null);
+  const [dismissedGlitchHintKey, setDismissedGlitchHintKey] = useState<string | null>(null);
+  const i3cGlitchBanner = useMemo(
+    () => detectI3cGlitchHintBanner(effectiveAnalyzers),
+    [effectiveAnalyzers],
+  );
+  const visibleGlitchBanner =
+    i3cGlitchBanner && i3cGlitchBanner.dismissKey !== dismissedGlitchHintKey
+      ? i3cGlitchBanner
+      : null;
   const rowTops = useMemo(() => {
     let top = 0;
     return rowHeights.map((height) => {
@@ -545,6 +563,14 @@ export function AnalyzerBubblesOverlay({
                   const tooltip = multi
                     ? bubbleTooltipText(formattedDisplayText, bubble.result_count, multi, text)
                     : formattedDisplayText[0] ?? "";
+                  const glitchHintLine =
+                    !multi &&
+                    i3cBubbleHasGlitchErrorText(
+                      track.nativeDecoderKey || track.analyzerTypeKey,
+                      tooltip,
+                    )
+                      ? `\n${analyzerT("i3cGlitchBubbleTip")}`
+                      : "";
                   const bubbleKey = analyzerBubbleKey(track.key, bubble);
 
                   function handleClick(event: MouseEvent<HTMLButtonElement>) {
@@ -594,7 +620,7 @@ export function AnalyzerBubblesOverlay({
                           bubbleElementsRef.current.delete(bubbleKey);
                         }
                       }}
-                      title={`${tooltip}\n${navigator.platform.includes("Mac") ? "⌘" : "Ctrl"}+click to scroll to table row`}
+                      title={`${tooltip}${glitchHintLine}\n${navigator.platform.includes("Mac") ? "⌘" : "Ctrl"}+click to scroll to table row`}
                       type="button"
                     >
                       {!multi && <span className="analyzerBubbleArrow left" />}
@@ -658,6 +684,57 @@ export function AnalyzerBubblesOverlay({
     <div className="analyzerBubblesOverlay" ref={overlayRef}>
       <canvas className="analyzerMarkersCanvas" aria-hidden="true" />
       <div className="analyzerOverlayTransformLayer">{renderedContent}</div>
+      {visibleGlitchBanner ? (
+        <div
+          className="analyzerGlitchHintBubble"
+          data-analyzer-id={visibleGlitchBanner.analyzerId}
+          role="status"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <AlertTriangle size={14} className="analyzerGlitchHintIcon" />
+          <span className="analyzerGlitchHintText">
+            {analyzerT("i3cGlitchOverlayBanner", {
+              name: visibleGlitchBanner.analyzerName,
+              count: visibleGlitchBanner.errorCount,
+              suggestedScl: visibleGlitchBanner.suggestedSclNs,
+            })}
+          </span>
+          {visibleGlitchBanner.firstErrorFrameIndex !== null ? (
+            <button
+              className="analyzerGlitchHintJump"
+              onClick={() => {
+                const frameRef: AnalyzerFrameRef | undefined =
+                  visibleGlitchBanner.firstErrorStartSample !== null &&
+                  visibleGlitchBanner.firstErrorEndSample !== null
+                    ? {
+                        frame_id: visibleGlitchBanner.firstErrorFrameIndex!,
+                        start_sample: visibleGlitchBanner.firstErrorStartSample,
+                        end_sample: visibleGlitchBanner.firstErrorEndSample,
+                      }
+                    : undefined;
+                callbacksRef.current.onGoToFrame(
+                  visibleGlitchBanner.analyzerId,
+                  visibleGlitchBanner.firstErrorFrameIndex!,
+                  frameRef,
+                );
+              }}
+              type="button"
+            >
+              <Crosshair size={12} />
+              <span>{analyzerT("jumpToFirstError")}</span>
+            </button>
+          ) : null}
+          <button
+            aria-label={analyzerT("dismissHint")}
+            className="analyzerGlitchHintClose"
+            onClick={() => setDismissedGlitchHintKey(visibleGlitchBanner.dismissKey)}
+            title={analyzerT("dismissHint")}
+            type="button"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -814,10 +891,12 @@ function useStableAnalyzerBubbleTracks(analyzers: UiAnalyzerInstance[]) {
       );
       return analyzerBubbleRoles(analyzer).map((role) => ({
         analyzerId: analyzer.id,
+        analyzerTypeKey: analyzer.type.toLowerCase(),
         color: analyzer.color,
         displayRadix: analyzer.displayRadix,
         highlightedFrameIndex: analyzer.highlightedFrameIndex,
         key: `${analyzer.id}:${role.title}:${role.channel}:bubbles`,
+        nativeDecoderKey: analyzer.nativeDecoderId.toLowerCase(),
         role,
         window: renderedTracksByRole.get(analyzerTrackRoleKey(role.channel, role.title)) ?? null,
       }));
@@ -883,10 +962,12 @@ function analyzerBubbleTracksEqual(left: AnalyzerBubbleTrack[], right: AnalyzerB
     return Boolean(
       candidate &&
         track.analyzerId === candidate.analyzerId &&
+        track.analyzerTypeKey === candidate.analyzerTypeKey &&
         track.color === candidate.color &&
         track.displayRadix === candidate.displayRadix &&
         track.highlightedFrameIndex === candidate.highlightedFrameIndex &&
         track.key === candidate.key &&
+        track.nativeDecoderKey === candidate.nativeDecoderKey &&
         track.window === candidate.window &&
         analyzerRolesEqual(track.role, candidate.role),
     );

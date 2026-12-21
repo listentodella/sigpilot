@@ -25,14 +25,14 @@ pnpm dev:webusb
 | Linux | 用户需要 USB 设备节点读写权限。优先使用厂商提供的 udev 规则。修改规则后重新加载并重新插拔设备。 |
 | macOS | 系统 USB 栈可访问空闲接口。退出已连接设备的 SigPilot、PXView 或其他占用程序。若有内核驱动占用，请检查厂商的接口配置。 |
 
-在使用 systemd-logind 的 Linux 桌面上，管理员可在 `/etc/udev/rules.d/70-sigpilot-pxlogic.rules` 中使用下列规则，为当前本地登录用户授权。按实际 VID/PID 保留相应条目。
+在使用 systemd-logind 的 Linux 桌面上，安装 `.deb`/`.rpm` 包或运行 `sudo sigpilot udev install` 会自动写入统一的 `70-sigpilot-usb.rules`（覆盖 PXLogic、Saleae、Kingst）。如需手工配置，管理员可在 `/etc/udev/rules.d/70-sigpilot-usb.rules` 中使用仓库 `packaging/linux/70-sigpilot-usb.rules` 的规则，按实际 VID/PID 保留相应条目：
 
 ```udev
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="5237", ATTR{manufacturer}=="PX*", TAG+="uaccess"
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16c0", ATTR{idProduct}=="05dc", ATTR{manufacturer}=="PX*", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="5237", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16c0", ATTR{idProduct}=="05dc", ATTR{manufacturer}=="PX*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 ```
 
-运行 `sudo udevadm control --reload-rules` 后重新插拔。浏览器还需要对当前网站授予设备访问权限。如果多台设备的描述符和序列号完全相同，先只连接需要采集的那台。
+运行 `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb --action=change` 即可立即生效。浏览器还需要对当前网站授予设备访问权限。如果多台设备的描述符和序列号完全相同，先只连接需要采集的那台。
 
 浏览器对设备接口和驱动的要求见 [Chrome WebUSB 设备指南](https://developer.chrome.com/docs/capabilities/build-for-webusb) 和 [Microsoft WinUSB 安装说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation)。
 

@@ -40,7 +40,19 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libusb-1.0-0"]
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libusb-1.0-0"],
+        "files": {
+          "/lib/udev/rules.d/70-sigpilot-usb.rules": "../packaging/linux/70-sigpilot-usb.rules"
+        },
+        "postInstallScript": "../packaging/linux/postinst.sh",
+        "postRemoveScript": "../packaging/linux/postrm.sh"
+      },
+      "rpm": {
+        "files": {
+          "/lib/udev/rules.d/70-sigpilot-usb.rules": "../packaging/linux/70-sigpilot-usb.rules"
+        },
+        "postInstallScript": "../packaging/linux/postinst.sh",
+        "postRemoveScript": "../packaging/linux/postrm.sh"
       }
     }
   }

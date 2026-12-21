@@ -118,5 +118,11 @@
     "stopped_without_match": "采集已停止，未命中协议条件，已保留采集数据。",
     "buffer_limit": "达到采集内存上限，未命中协议条件，已保留采集数据。",
     "incomplete": "协议已命中，但采集在所需触发后窗口完成前结束。"
-  }
+  },
+  "i3cGlitchBubbleTip": "提示：疑似窄毛刺导致的帧/校验错误，可在 I3C 设置中开启 SCL/SDA 毛刺滤波（如 10–20 ns）规避。",
+  "i3cGlitchMitigationHint": "此类错误常由总线窄毛刺、探头接线振铃或边沿抖动引起（当前 SCL 毛刺滤波 {{currentScl}} ns）。可尝试在 I3C 解码器设置中将 SCL 毛刺滤波调整为 {{suggestedScl}} ns 进行软件规避。",
+  "i3cGlitchOverlayBanner": "{{name}} 检测到 {{count}} 处帧/校验错误（疑似 SCL 窄毛刺）· 可在分析仪设置中尝试将 SCL Glitch Filter 设为 {{suggestedScl}} ns 进行软件规避",
+  "jumpToFirstError": "定位错误",
+  "dismissHint": "关闭提示",
+  "openAnalyzerSettings": "打开设置"
 }

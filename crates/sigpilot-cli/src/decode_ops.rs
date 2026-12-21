@@ -76,6 +76,8 @@ pub struct DecodeSummary {
     pub filtered_frames: usize,
     pub by_type: BTreeMap<String, usize>,
     pub error_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
     pub burst_stats: Option<BurstStats>,
     pub top_patterns: Vec<TopPattern>,
     pub frames_out: Option<PathBuf>,
@@ -184,6 +186,7 @@ pub fn run_decode(opts: &DecodeOptions) -> Result<DecodeSummary> {
     top_patterns.truncate(12);
 
     let burst_stats = compute_burst_stats(&all_frames);
+    let hints = build_decode_hints(sparse, &opts.protocol, &lla_frames, error_count);
 
     let filtered: Vec<&UnifiedFrame> = all_frames
         .iter()
@@ -215,6 +218,7 @@ pub fn run_decode(opts: &DecodeOptions) -> Result<DecodeSummary> {
         filtered_frames,
         by_type,
         error_count,
+        hints,
         burst_stats,
         top_patterns,
         frames_out: opts.frames_out.clone(),
@@ -415,6 +419,111 @@ fn compute_burst_stats(frames: &[UnifiedFrame]) -> Option<BurstStats> {
         min_period_ms: Some(min),
         max_period_ms: Some(max),
     })
+}
+
+fn build_decode_hints(
+    sparse: &SparseCaptureData,
+    protocol: &AnalyzerDecodeSettings,
+    lla_frames: &[HlaInputFrame],
+    error_count: usize,
+) -> Vec<String> {
+    if error_count == 0 {
+        return Vec::new();
+    }
+    let AnalyzerDecodeSettings::Native(native) = protocol else {
+        return Vec::new();
+    };
+    if !native.decoder_id.eq_ignore_ascii_case("i3c") {
+        return Vec::new();
+    }
+    let has_glitch_symptom = lla_frames.iter().any(|frame| {
+        if frame.frame_type.eq_ignore_ascii_case("error") {
+            return true;
+        }
+        matches!(frame.data.get("parity_ok"), Some(HlaValue::Boolean(false)))
+    });
+    if !has_glitch_symptom {
+        return Vec::new();
+    }
+    let current_scl_ns = native_option_u64(&native.options, "scl_glitch_filter_ns").unwrap_or(0);
+    let current_sda_ns = native_option_u64(&native.options, "sda_glitch_filter_ns").unwrap_or(0);
+    let scl_ch = native
+        .channels
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("SCL"))
+        .and_then(|(_, v)| *v);
+    let sda_ch = native
+        .channels
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("SDA"))
+        .and_then(|(_, v)| *v);
+    let rate = sparse.metadata.sample_rate_hz.max(1) as f64;
+    let scl_min_ns = scl_ch.and_then(|ch| min_pulse_ns(sparse, ch, rate));
+    let sda_min_ns = sda_ch.and_then(|ch| min_pulse_ns(sparse, ch, rate));
+
+    let suggested_scl_ns = suggested_glitch_filter_ns(current_scl_ns, scl_min_ns);
+    let suggested_sda_ns = suggested_glitch_filter_ns(current_sda_ns, sda_min_ns);
+
+    let mut hints = Vec::new();
+    if let Some(min_ns) = scl_min_ns.filter(|&ns| ns <= 30.0) {
+        if current_scl_ns == 0 || (current_scl_ns as f64) <= min_ns {
+            hints.push(format!(
+                "I3C decode reported {error_count} error(s) and narrow pulses down to {min_ns:.1} ns were detected on SCL (possible probing ringing / bus glitch). Try `--scl-glitch-ns {suggested_scl_ns}` (current: {current_scl_ns} ns) to filter narrow clock glitches in software."
+            ));
+        }
+    } else if current_scl_ns == 0 {
+        hints.push(format!(
+            "I3C decode reported {error_count} error(s) (incomplete SDR byte or parity mismatch). If SCL/SDA has narrow ringing glitches, try `--scl-glitch-ns {suggested_scl_ns}` (and optionally `--sda-glitch-ns {suggested_sda_ns}`)."
+        ));
+    }
+    if let Some(min_ns) = sda_min_ns.filter(|&ns| ns <= 30.0) {
+        if current_sda_ns == 0 || (current_sda_ns as f64) <= min_ns {
+            hints.push(format!(
+                "Narrow pulses down to {min_ns:.1} ns were also detected on SDA; if errors persist after filtering SCL, try `--sda-glitch-ns {suggested_sda_ns}` (current: {current_sda_ns} ns)."
+            ));
+        }
+    }
+    hints
+}
+
+fn native_option_u64(
+    options: &BTreeMap<String, sigpilot_core::NativeOptionValue>,
+    key: &str,
+) -> Option<u64> {
+    match options.get(key)? {
+        sigpilot_core::NativeOptionValue::Integer(v) if *v >= 0 => Some(*v as u64),
+        sigpilot_core::NativeOptionValue::Float(v) if *v >= 0.0 => Some(*v as u64),
+        _ => None,
+    }
+}
+
+fn min_pulse_ns(sparse: &SparseCaptureData, channel: u8, sample_rate_hz: f64) -> Option<f64> {
+    let ch = sparse.channels.iter().find(|c| c.channel == channel)?;
+    let mut min_delta = u64::MAX;
+    for pair in ch.transitions.windows(2) {
+        let delta = pair[1].saturating_sub(pair[0]);
+        if delta > 0 && delta < min_delta {
+            min_delta = delta;
+        }
+    }
+    if min_delta == u64::MAX {
+        return None;
+    }
+    Some(min_delta as f64 * 1e9 / sample_rate_hz)
+}
+
+fn suggested_glitch_filter_ns(current_ns: u64, min_pulse_ns: Option<f64>) -> u64 {
+    let base = match min_pulse_ns {
+        Some(ns) if ns <= 5.0 => 10,
+        Some(ns) if ns <= 12.0 => 20,
+        Some(ns) if ns <= 25.0 => 30,
+        _ => 10,
+    };
+    if current_ns >= base {
+        (current_ns.saturating_add(10)).min(100)
+    } else {
+        base
+    }
 }
 
 fn write_frames_jsonl(path: &Path, frames: &[UnifiedFrame]) -> Result<()> {

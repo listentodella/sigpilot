@@ -5,6 +5,7 @@ mod hla_ops;
 mod measure_ops;
 mod parse;
 mod skill_ops;
+mod udev_ops;
 
 use std::{
     collections::BTreeMap,
@@ -29,6 +30,7 @@ use crate::{
         parse_kv_setting, parse_labels, parse_rate_hz, parse_sample_or_time, parse_volts,
     },
     skill_ops::{install_skill, skill_status, SkillTarget, EMBEDDED_SKILL_MD},
+    udev_ops::{install_udev_rules, EMBEDDED_UDEV_RULES},
 };
 
 fn main() -> ExitCode {
@@ -64,6 +66,7 @@ fn run() -> Result<()> {
         "convert" => cmd_convert(rest),
         "hla" => cmd_hla(rest),
         "skill" => cmd_skill(rest),
+        "udev" => cmd_udev(rest),
         other => bail!("unknown command '{other}'; run `sigpilot --help`"),
     }
 }
@@ -86,6 +89,7 @@ COMMANDS:
   convert   Convert between .sigcap, .sal (Saleae), .vcd, and .sr (sigrok)
   hla       List, install, or remove named Python High-Level Analyzers
   skill     Print or install the embedded Agent skill (Claude Code / Codex / Cursor / Agents)
+  udev      Print or install Linux USB udev permission rules (PXLogic / Saleae / Kingst)
 
 GLOBAL OPTIONS:
   --json    Emit structured JSON output (supported by all commands)
@@ -669,6 +673,9 @@ OUTPUT OPTIONS:
     if let Some(path) = &summary.frames_out {
         println!("Frames JSONL: {}", path.display());
     }
+    for hint in &summary.hints {
+        println!("Hint:        {hint}");
+    }
     if !summary.frames.is_empty() {
         println!(
             "\nShowing {} of {} frame(s) (offset={}):",
@@ -1132,5 +1139,77 @@ OPTIONS:
         other => bail!(
             "unknown `sigpilot skill` subcommand '{other}'; expected print, status, or install"
         ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// udev
+// ---------------------------------------------------------------------------
+
+fn cmd_udev(args: &[String]) -> Result<()> {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
+        println!(
+            "\
+USAGE:
+  sigpilot udev print
+  sigpilot udev install [--path <FILE>] [--no-reload] [--json]
+
+Manage Linux USB udev permission rules for PXLogic, Saleae, and Kingst analyzers.
+Typically run with sudo: `sudo sigpilot udev install`."
+        );
+        return Ok(());
+    }
+
+    let sub = args[0].as_str();
+    let rest = &args[1..];
+    match sub {
+        "print" | "show" => {
+            print!("{EMBEDDED_UDEV_RULES}");
+            Ok(())
+        }
+        "install" => {
+            let mut path: Option<PathBuf> = None;
+            let mut skip_reload = false;
+            let mut json_out = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "-h" | "--help" => {
+                        println!(
+                            "\
+USAGE: sigpilot udev install [--path <FILE>] [--no-reload] [--json]
+
+OPTIONS:
+      --path <FILE>  Write rules to a custom path (default: /etc/udev/rules.d/70-sigpilot-usb.rules)
+      --no-reload    Skip `udevadm control --reload-rules` and `udevadm trigger`
+      --json         Emit structured JSON output"
+                        );
+                        return Ok(());
+                    }
+                    "--path" => path = Some(PathBuf::from(take_value(rest, &mut i, "--path")?)),
+                    "--no-reload" => skip_reload = true,
+                    "--json" => json_out = true,
+                    other => bail!("unknown option '{other}' for `sigpilot udev install`"),
+                }
+                i += 1;
+            }
+            let report = install_udev_rules(path.as_deref(), skip_reload)?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!("Installed Linux USB udev rules -> {}", report.path.display());
+            if report.reloaded {
+                println!("Reloaded udev rules (udevadm control --reload-rules).");
+            }
+            if report.triggered {
+                println!("Triggered USB udev change events (attached analyzers are ready).");
+            }
+            for note in &report.notes {
+                println!("Note: {note}");
+            }
+            Ok(())
+        }
+        other => bail!("unknown `sigpilot udev` subcommand '{other}'; expected print or install"),
     }
 }

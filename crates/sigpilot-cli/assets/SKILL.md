@@ -73,6 +73,7 @@ sigpilot convert /tmp/external.sal   /tmp/imported.sigcap
 ```
 
 ## Operational Notes
-- **USB permissions (Linux)**: ensure udev rules grant access to your analyzer's USB VID (e.g. `21a9` for Saleae, `04b4`/`0925` for Kingst, `1a86` for PXLogic).
+- **USB permissions (Linux)**: `.deb`/`.rpm` packages and `install-sigpilot-cli.sh` install `/lib/udev/rules.d/70-sigpilot-usb.rules` (or `/etc/udev/rules.d/70-sigpilot-usb.rules`) automatically. On manual installs, run `sudo sigpilot udev install` (covers PXLogic `1a86:5237` & `16c0:05dc`, Saleae `21a9:*` & `0925:3881`, Kingst `77a1:*`).
 - **Saleae cold start**: the first capture after USB plug-in uploads FX3 firmware and FPGA bitstream (~2–3 s); subsequent captures reuse the loaded FPGA (~25 ms overhead).
+- **I3C glitch filter**: if `sigpilot decode --protocol i3c` reports narrow-glitch framing/parity errors (common on high-bandwidth probes or flying wires), check the emitted `hints` and retry with `--scl-glitch-ns 10` (or `20`).
 - **Keep `.sigcap` paths**: report the saved `.sigcap` (or converted `.sal`/`.vcd`) path whenever anomalies are found so the user can open and visually verify the waveform in SigPilot or Saleae Logic 2.

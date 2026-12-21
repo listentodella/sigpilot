@@ -1162,9 +1162,14 @@ impl RusbBackend {
         }
 
         device.open().map_err(|error| {
-            CoreError::Usb(format!(
-                "failed to open the PXLogic WinUSB device after retrying: {error}"
-            ))
+            let mut message =
+                format!("failed to open the PXLogic USB device after retrying: {error}");
+            if error == rusb::Error::Access && cfg!(target_os = "linux") {
+                message.push_str(
+                    "; run `sudo sigpilot udev install` (or install packaging/linux/70-sigpilot-usb.rules into /etc/udev/rules.d/)",
+                );
+            }
+            CoreError::Usb(message)
         })
     }
 

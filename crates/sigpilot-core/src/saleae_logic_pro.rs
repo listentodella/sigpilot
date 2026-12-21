@@ -1362,8 +1362,7 @@ fn saleae_open_error(error: rusb::Error) -> CoreError {
     if error == rusb::Error::Access {
         if cfg!(target_os = "linux") {
             message.push_str(
-                "; install tools/saleae/70-sigpilot-saleae.rules into /etc/udev/rules.d/ \
-                 and ensure your user is in the plugdev group",
+                "; run `sudo sigpilot udev install` (or install packaging/linux/70-sigpilot-usb.rules into /etc/udev/rules.d/)",
             );
         } else {
             message.push_str("; check USB access permissions and close Saleae Logic 2");

@@ -13,6 +13,7 @@ VERSION="${SIGPILOT_VERSION:-latest}"
 BIN_DIR="${SIGPILOT_BIN_DIR:-$HOME/.local/bin}"
 INSTALL_DIR="${SIGPILOT_CLI_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/sigpilot/cli}"
 WITH_SKILL=0
+SKIP_UDEV=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -36,6 +37,10 @@ while [ "$#" -gt 0 ]; do
       WITH_SKILL=1
       shift 1
       ;;
+    --skip-udev)
+      SKIP_UDEV=1
+      shift 1
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: install-sigpilot-cli.sh [OPTIONS]
@@ -46,6 +51,7 @@ Options:
   --bin-dir <DIR>         Directory for the `sigpilot` symlink (default: ~/.local/bin)
   --install-dir <DIR>     Directory for unpacked CLI bundle (default: ~/.local/share/sigpilot/cli)
   --with-skill            Also run `sigpilot skill install` for detected AI agents
+  --skip-udev             Skip automatic Linux USB udev rules installation
 EOF
       exit 0
       ;;
@@ -131,6 +137,39 @@ echo "==> Installed sigpilot:"
 echo "    bundle:  ${INSTALL_DIR}"
 echo "    symlink: ${BIN_DIR}/sigpilot -> ${INSTALL_DIR}/sigpilot"
 "${BIN_DIR}/sigpilot" --version
+
+if [ "$PLATFORM_OS" = "linux" ] && [ "$SKIP_UDEV" -eq 0 ]; then
+  UDEV_DST="/etc/udev/rules.d/70-sigpilot-usb.rules"
+  UDEV_SRC="${INSTALL_DIR}/resources/udev/70-sigpilot-usb.rules"
+  if [ ! -f "$UDEV_SRC" ]; then
+    "${BIN_DIR}/sigpilot" udev print > "${TMP_DIR}/70-sigpilot-usb.rules" 2>/dev/null || true
+    if [ -s "${TMP_DIR}/70-sigpilot-usb.rules" ]; then
+      UDEV_SRC="${TMP_DIR}/70-sigpilot-usb.rules"
+    fi
+  fi
+  if [ -f "$UDEV_SRC" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+      echo "==> Installing Linux USB udev rules to ${UDEV_DST}..."
+      install -D -m 0644 "$UDEV_SRC" "$UDEV_DST"
+      if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=usb --action=change >/dev/null 2>&1 || true
+      fi
+    elif command -v sudo >/dev/null 2>&1 && (sudo -n true 2>/dev/null || [ -r /dev/tty ]); then
+      echo "==> Installing Linux USB udev rules to ${UDEV_DST} (sudo)..."
+      if sudo install -D -m 0644 "$UDEV_SRC" "$UDEV_DST" </dev/tty 2>/dev/null || sudo -n install -D -m 0644 "$UDEV_SRC" "$UDEV_DST" 2>/dev/null; then
+        if command -v udevadm >/dev/null 2>&1; then
+          sudo udevadm control --reload-rules >/dev/null 2>&1 || true
+          sudo udevadm trigger --subsystem-match=usb --action=change >/dev/null 2>&1 || true
+        fi
+      else
+        echo "Note: could not install USB udev rules automatically; run \`sudo ${BIN_DIR}/sigpilot udev install\`."
+      fi
+    else
+      echo "Note: run \`sudo ${BIN_DIR}/sigpilot udev install\` to grant non-root USB access for PXLogic / Saleae / Kingst."
+    fi
+  fi
+fi
 
 if [ "$WITH_SKILL" -eq 1 ]; then
   echo "==> Installing embedded AI Agent skill..."
