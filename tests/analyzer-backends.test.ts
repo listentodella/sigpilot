@@ -272,4 +272,21 @@ test("native analyzer definitions drive defaults, roles, and backend choices", (
   assert.deepEqual(analyzerChannelRoles(canFd), [
     { channel: 2, hasBubbles: true, hasMarkers: true, title: "CAN-FD" },
   ]);
+
+  const i3c = {
+    ...createAnalyzerInstance("I3C", [], 0, "saleae_native"),
+    nativeDecoderId: "i3c",
+    nativeProtocolName: "I3C",
+    nativePrimaryChannel: 0,
+    nativeChannels: { SDA: 1, SCL: 0 },
+    nativeCatalogForm: true,
+    nativeCatalogChannels: [
+      { id: "SDA", name: "SDA", required: true, order: 0 },
+      { id: "SCL", name: "SCL", required: true, order: 1 },
+    ],
+  };
+  assert.deepEqual(analyzerChannelRoles(i3c), [
+    { channel: 1, hasBubbles: true, hasMarkers: false, title: "SDA" },
+    { channel: 0, hasBubbles: false, hasMarkers: true, title: "SCL" },
+  ]);
 });

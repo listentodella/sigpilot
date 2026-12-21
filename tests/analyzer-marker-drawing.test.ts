@@ -2,9 +2,20 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { drawProtocolMarker } from "../src/lib/analyzerMarkerDrawing.ts";
+import {
+  drawProtocolMarker,
+  PROTOCOL_MARKER_BADGES,
+  protocolMarkerAccentColor,
+} from "../src/lib/analyzerMarkerDrawing.ts";
 import { visibleAnalyzerProtocolMarkers } from "../src/lib/analyzerMarkers.ts";
-import { createMarkerDemoLanes, DEMO_TOTAL_SAMPLES, MARKER_DESCRIPTIONS, MARKER_KINDS } from "../tools/analyzer-markers-demo/fixture.ts";
+import {
+  createMarkerDemoLanes,
+  DEMO_TOTAL_SAMPLES,
+  I3C_MARKER_KINDS,
+  MARKER_DESCRIPTIONS,
+  MARKER_KINDS,
+  SDK_MARKER_KINDS,
+} from "../tools/analyzer-markers-demo/fixture.ts";
 
 const palette = { start: "#00aa00", stop: "#ffaa00", error: "#ff0000", background: "#131316" };
 const channelColor = "#53a9fd";
@@ -51,9 +62,14 @@ test("demo covers every supported API kind and SDK enum, exactly once", () => {
   const enumBody = sdk.match(/enum MarkerType\s*\{([^}]+)\}/)?.[1];
   assert.ok(enumBody);
   assert.deepEqual(MARKER_KINDS, apiKinds);
-  assert.deepEqual(MARKER_KINDS.map((item) => MARKER_DESCRIPTIONS[item].sdk), enumBody.split(",").map((name) => name.trim()).filter(Boolean));
+  assert.deepEqual(
+    SDK_MARKER_KINDS.map((item) => MARKER_DESCRIPTIONS[item].sdk),
+    enumBody.split(",").map((name) => name.trim()).filter(Boolean),
+  );
+  assert.equal(SDK_MARKER_KINDS.length, 12);
+  assert.equal(I3C_MARKER_KINDS.length, 9);
   const kinds = createMarkerDemoLanes().flatMap((lane) => lane.markers.map((marker) => marker.kind));
-  assert.equal(kinds.length, 12);
+  assert.equal(kinds.length, 21);
   assert.deepEqual([...kinds].sort(), [...apiKinds].sort());
 });
 
@@ -62,9 +78,10 @@ for (const kind of MARKER_KINDS) {
     const { calls, state, stack } = render(kind);
     const paint = calls.find((call) => call.method === "stroke" || call.method === "fill");
     assert.ok(paint);
-    const color = kind === "start" ? palette.start : kind === "stop" ? palette.stop : kind.startsWith("error_") ? palette.error : channelColor;
+    const color = protocolMarkerAccentColor(kind, channelColor, palette);
+    const usesBadgeFill = kind === "one" || kind === "zero" || Boolean(PROTOCOL_MARKER_BADGES[kind]);
     assert.equal(paint.stroke, color);
-    assert.equal(paint.color, kind === "one" || kind === "zero" ? palette.background : color);
+    assert.equal(paint.color, usesBadgeFill ? palette.background : color);
     assert.equal(calls[0].method, "save");
     assert.equal(calls.at(-1)?.method, "restore");
     assert.deepEqual(state, { fillStyle: "#initial", strokeStyle: "#initial", font: "10px serif" });
@@ -101,6 +118,20 @@ test("X and ErrorX share cross geometry, not error semantics", () => {
   const paths = (kind: "x" | "error_x") => render(kind).calls.filter((call) => call.method === "moveTo" || call.method === "lineTo").map((call) => call.args);
   assert.deepEqual(paths("x"), [[17, 27], [23, 33], [23, 27], [17, 33]]);
   assert.deepEqual(paths("x"), paths("error_x"));
+});
+
+test("I3C semantic markers paint rounded pill badges with distinct labels and semantic accents", () => {
+  for (const kind of I3C_MARKER_KINDS) {
+    const spec = PROTOCOL_MARKER_BADGES[kind];
+    assert.ok(spec, `missing badge spec for ${kind}`);
+    const { calls } = render(kind);
+    const text = calls.find((call) => call.method === "fillText");
+    assert.ok(text);
+    assert.deepEqual(text.args, [spec.label, 20, 30]);
+    assert.equal(text.color, protocolMarkerAccentColor(kind, channelColor, palette));
+    assert.equal(text.font, "600 8px Roboto, system-ui, sans-serif");
+    assert.equal(calls.filter((call) => call.method === "quadraticCurveTo").length, 4);
+  }
 });
 
 test("fixture markers are ordered, in range, and visible at desktop and mobile widths", () => {

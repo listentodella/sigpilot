@@ -4915,8 +4915,61 @@ impl DecoderOutput {
         }
         normalize_protocol_markers(&mut markers);
         attach_protocol_markers(&mut frames, markers);
+        specialize_protocol_markers(&protocol, &mut frames);
         for frame in &mut frames { frame.compact_storage(); }
         frames
+    }
+}
+
+/// Upgrade borrowed Saleae SDK marker glyphs to dedicated protocol-semantic
+/// marker kinds when the frame type uniquely identifies the protocol event.
+pub fn specialize_protocol_markers(protocol: &str, frames: &mut [crate::decode::DecodedFrame]) {
+    if !protocol.eq_ignore_ascii_case("i3c") {
+        return;
+    }
+    for frame in frames {
+        if frame.protocol_markers.is_empty() {
+            continue;
+        }
+        let frame_type = frame.frame_type.as_str();
+        for marker in &mut frame.protocol_markers {
+            marker.kind = match (frame_type, &marker.kind) {
+                (ft, crate::ProtocolMarkerKind::Square) if ft.eq_ignore_ascii_case("restart") => {
+                    crate::ProtocolMarkerKind::I3cRestart
+                }
+                (ft, crate::ProtocolMarkerKind::One) if ft.eq_ignore_ascii_case("ibi") => {
+                    crate::ProtocolMarkerKind::I3cIbiAck
+                }
+                (ft, crate::ProtocolMarkerKind::Zero) if ft.eq_ignore_ascii_case("ibi") => {
+                    crate::ProtocolMarkerKind::I3cIbiNack
+                }
+                (ft, crate::ProtocolMarkerKind::X) if ft.eq_ignore_ascii_case("hot_join") => {
+                    crate::ProtocolMarkerKind::I3cHotJoin
+                }
+                (ft, crate::ProtocolMarkerKind::X) if ft.eq_ignore_ascii_case("ccc") => {
+                    crate::ProtocolMarkerKind::I3cHdrEnter
+                }
+                (ft, crate::ProtocolMarkerKind::Start)
+                    if ft.eq_ignore_ascii_case("hdr_restart") =>
+                {
+                    crate::ProtocolMarkerKind::I3cHdrRestart
+                }
+                (ft, crate::ProtocolMarkerKind::Stop) if ft.eq_ignore_ascii_case("hdr_exit") => {
+                    crate::ProtocolMarkerKind::I3cHdrExit
+                }
+                (ft, crate::ProtocolMarkerKind::ErrorX)
+                    if ft.eq_ignore_ascii_case("target_reset") =>
+                {
+                    crate::ProtocolMarkerKind::I3cTargetReset
+                }
+                (ft, crate::ProtocolMarkerKind::ErrorDot)
+                    if ft.eq_ignore_ascii_case("ccc") || ft.eq_ignore_ascii_case("data") =>
+                {
+                    crate::ProtocolMarkerKind::I3cParityError
+                }
+                _ => continue,
+            };
+        }
     }
 }
 
@@ -5213,6 +5266,69 @@ mod tests {
                 vec![(5, "before")],
                 vec![(40, "second"), (75, "between")],
                 vec![(120, "after")],
+            ]
+        );
+    }
+
+    #[test]
+    fn i3c_protocol_markers_upgrade_borrowed_sdk_glyphs_without_touching_clock_or_hdr_bits() {
+        let make = |id: u64, start: u64, frame_type: &str, markers: Vec<(&str, u8)>| DecodedFrame {
+            frame_id: id,
+            start_sample: start,
+            end_sample: start + 10,
+            frame_type: frame_type.to_string(),
+            label: frame_type.to_string(),
+            value: 0,
+            channel_values: Vec::new(),
+            protocol_markers: markers
+                .into_iter()
+                .map(|(kind, ch)| DecodedProtocolMarker {
+                    channel: Some(ch),
+                    sample: start,
+                    kind: kind.into(),
+                })
+                .collect(),
+        };
+        let mut frames = vec![
+            make(0, 10, "start", vec![("start", 1), ("up_arrow", 0)]),
+            make(1, 20, "restart", vec![("square", 1), ("down_arrow", 0)]),
+            make(2, 30, "ibi", vec![("one", 1)]),
+            make(3, 40, "ibi", vec![("zero", 1)]),
+            make(4, 50, "hot_join", vec![("x", 1)]),
+            make(5, 60, "ccc", vec![("x", 1), ("error_dot", 1)]),
+            make(6, 70, "data", vec![("error_dot", 1)]),
+            make(7, 80, "hdr_data", vec![("one", 1), ("zero", 1)]),
+            make(8, 90, "hdr_restart", vec![("start", 1)]),
+            make(9, 100, "hdr_exit", vec![("stop", 1)]),
+            make(10, 110, "target_reset", vec![("error_x", 1)]),
+            make(11, 120, "stop", vec![("stop", 1)]),
+        ];
+        specialize_protocol_markers("I3C", &mut frames);
+        let kinds: Vec<Vec<&str>> = frames
+            .iter()
+            .map(|frame| {
+                frame
+                    .protocol_markers
+                    .iter()
+                    .map(|marker| marker.kind.as_str())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                vec!["start", "up_arrow"],
+                vec!["i3c_restart", "down_arrow"],
+                vec!["i3c_ibi_ack"],
+                vec!["i3c_ibi_nack"],
+                vec!["i3c_hot_join"],
+                vec!["i3c_hdr_enter", "i3c_parity_error"],
+                vec!["i3c_parity_error"],
+                vec!["one", "zero"],
+                vec!["i3c_hdr_restart"],
+                vec!["i3c_hdr_exit"],
+                vec!["i3c_target_reset"],
+                vec!["stop"],
             ]
         );
     }

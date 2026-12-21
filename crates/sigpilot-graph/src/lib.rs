@@ -295,7 +295,7 @@ pub struct AnalyzerProtocolMarker {
     pub kind: AnalyzerProtocolMarkerKind,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalyzerProtocolMarkerKind {
     Dot,
@@ -310,6 +310,15 @@ pub enum AnalyzerProtocolMarkerKind {
     Stop,
     One,
     Zero,
+    I3cRestart,
+    I3cIbiAck,
+    I3cIbiNack,
+    I3cHotJoin,
+    I3cHdrEnter,
+    I3cHdrRestart,
+    I3cHdrExit,
+    I3cTargetReset,
+    I3cParityError,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2987,6 +2996,7 @@ impl GraphSession {
                         markers,
                         expected_frame_count,
                     } => {
+                        let protocol = output.protocol.clone();
                         let mut frames = output.into_decoded_frames();
                         normalize_native_decoded_frames(&mut frames);
                         ensure_native_append_budget(&state.frames, &frames)?;
@@ -3011,11 +3021,13 @@ impl GraphSession {
                                 state.frames.len()
                             )));
                         }
-                        attach_native_completion_markers(
-                            Arc::make_mut(&mut state.frames).as_mut_slice(),
-                            markers,
+                        let accumulated = Arc::make_mut(&mut state.frames);
+                        attach_native_completion_markers(accumulated.as_mut_slice(), markers);
+                        sigpilot_core::specialize_protocol_markers(
+                            &protocol,
+                            accumulated.as_mut_slice(),
                         );
-                        Arc::make_mut(&mut state.frames).shrink_to_fit();
+                        accumulated.shrink_to_fit();
                         ensure_native_result_budget(decoded_frame_vec_allocated_bytes(
                             &state.frames,
                         ))?;
@@ -6810,8 +6822,18 @@ fn append_sda_fallback_markers(
     for frame in &frames[begin..end] {
         let kind = if frame.frame_type.eq_ignore_ascii_case("start") {
             AnalyzerProtocolMarkerKind::Start
+        } else if frame.frame_type.eq_ignore_ascii_case("restart") {
+            AnalyzerProtocolMarkerKind::I3cRestart
         } else if frame.frame_type.eq_ignore_ascii_case("stop") {
             AnalyzerProtocolMarkerKind::Stop
+        } else if frame.frame_type.eq_ignore_ascii_case("hot_join") {
+            AnalyzerProtocolMarkerKind::I3cHotJoin
+        } else if frame.frame_type.eq_ignore_ascii_case("hdr_restart") {
+            AnalyzerProtocolMarkerKind::I3cHdrRestart
+        } else if frame.frame_type.eq_ignore_ascii_case("hdr_exit") {
+            AnalyzerProtocolMarkerKind::I3cHdrExit
+        } else if frame.frame_type.eq_ignore_ascii_case("target_reset") {
+            AnalyzerProtocolMarkerKind::I3cTargetReset
         } else {
             continue;
         };
@@ -6901,6 +6923,15 @@ fn analyzer_protocol_marker_kind(kind: &str) -> Option<AnalyzerProtocolMarkerKin
         "stop" => AnalyzerProtocolMarkerKind::Stop,
         "one" => AnalyzerProtocolMarkerKind::One,
         "zero" => AnalyzerProtocolMarkerKind::Zero,
+        "i3c_restart" => AnalyzerProtocolMarkerKind::I3cRestart,
+        "i3c_ibi_ack" => AnalyzerProtocolMarkerKind::I3cIbiAck,
+        "i3c_ibi_nack" => AnalyzerProtocolMarkerKind::I3cIbiNack,
+        "i3c_hot_join" => AnalyzerProtocolMarkerKind::I3cHotJoin,
+        "i3c_hdr_enter" => AnalyzerProtocolMarkerKind::I3cHdrEnter,
+        "i3c_hdr_restart" => AnalyzerProtocolMarkerKind::I3cHdrRestart,
+        "i3c_hdr_exit" => AnalyzerProtocolMarkerKind::I3cHdrExit,
+        "i3c_target_reset" => AnalyzerProtocolMarkerKind::I3cTargetReset,
+        "i3c_parity_error" => AnalyzerProtocolMarkerKind::I3cParityError,
         _ => return None,
     })
 }
@@ -9661,6 +9692,256 @@ mod tests {
             ]
         );
         assert_eq!(track.bubbles.len(), 1);
+    }
+
+    #[test]
+    fn i3c_semantic_protocol_markers_render_into_sda_track_window() {
+        let mut frame = decoded_frame_for_graph_test(0, 100);
+        frame.frame_type = "ibi".to_string();
+        frame.protocol_markers = vec![
+            sigpilot_core::DecodedProtocolMarker {
+                channel: Some(1),
+                sample: 100,
+                kind: "i3c_ibi_ack".into(),
+            },
+            sigpilot_core::DecodedProtocolMarker {
+                channel: Some(1),
+                sample: 120,
+                kind: "i3c_restart".into(),
+            },
+            sigpilot_core::DecodedProtocolMarker {
+                channel: Some(1),
+                sample: 140,
+                kind: "i3c_target_reset".into(),
+            },
+            sigpilot_core::DecodedProtocolMarker {
+                channel: Some(0),
+                sample: 110,
+                kind: "up_arrow".into(),
+            },
+        ];
+        let sda = render_analyzer_track(
+            &[frame.clone()],
+            &AnalyzerTrackRequest {
+                channel: 1,
+                role: "SDA".to_string(),
+            },
+            &WaveformRequest {
+                start_sample: 0,
+                sample_count: 200,
+                pixels: 800,
+                channels: vec![0, 1],
+            },
+        );
+        let scl = render_analyzer_track(
+            &[frame],
+            &AnalyzerTrackRequest {
+                channel: 0,
+                role: "SCL".to_string(),
+            },
+            &WaveformRequest {
+                start_sample: 0,
+                sample_count: 200,
+                pixels: 800,
+                channels: vec![0, 1],
+            },
+        );
+        assert_eq!(
+            sda.protocol_markers,
+            vec![
+                AnalyzerProtocolMarker {
+                    sample: 100,
+                    kind: AnalyzerProtocolMarkerKind::I3cIbiAck,
+                },
+                AnalyzerProtocolMarker {
+                    sample: 120,
+                    kind: AnalyzerProtocolMarkerKind::I3cRestart,
+                },
+                AnalyzerProtocolMarker {
+                    sample: 140,
+                    kind: AnalyzerProtocolMarkerKind::I3cTargetReset,
+                },
+            ]
+        );
+        assert!(
+            scl.protocol_markers
+                == vec![AnalyzerProtocolMarker {
+                    sample: 110,
+                    kind: AnalyzerProtocolMarkerKind::UpArrow,
+                }]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires standalone Saleae native runtime"]
+    fn i3c_real_sidecar_emits_specialized_semantic_markers_on_sda_and_clock_arrows_on_scl() {
+        let capture = if let Ok(path) = std::env::var("SIGPILOT_TEST_I3C_CAPTURE") {
+            sigpilot_file::open_sigcap(&path)
+                .expect("SIGPILOT_TEST_I3C_CAPTURE must open")
+                .capture
+        } else {
+            // Synthesize START -> IBI(0x08 R, ACK) -> rSTART -> 0x7E W(ACK) -> STOP
+            // on D0=SCL, D1=SDA (both idle high) at 10 MHz (100 ns/sample).
+            let mut scl_edges = Vec::new();
+            let mut sda_edges = Vec::new();
+            let mut scl_high = true;
+            let mut sda_high = true;
+            let mut t = 100u64;
+            let set_scl = |t: u64, high: bool, cur: &mut bool, edges: &mut Vec<u64>| {
+                if *cur != high {
+                    edges.push(t);
+                    *cur = high;
+                }
+            };
+            let set_sda = |t: u64, high: bool, cur: &mut bool, edges: &mut Vec<u64>| {
+                if *cur != high {
+                    edges.push(t);
+                    *cur = high;
+                }
+            };
+            // START: SDA falls while SCL high
+            set_sda(t, false, &mut sda_high, &mut sda_edges);
+            t += 20;
+            set_scl(t, false, &mut scl_high, &mut scl_edges);
+            let push_byte = |byte: u8,
+                             ack_low: bool,
+                             t: &mut u64,
+                             scl_high: &mut bool,
+                             sda_high: &mut bool,
+                             scl_edges: &mut Vec<u64>,
+                             sda_edges: &mut Vec<u64>| {
+                for bit in (0..8).rev() {
+                    *t += 10;
+                    set_sda(*t, ((byte >> bit) & 1) != 0, sda_high, sda_edges);
+                    *t += 10;
+                    set_scl(*t, true, scl_high, scl_edges);
+                    *t += 20;
+                    set_scl(*t, false, scl_high, scl_edges);
+                }
+                *t += 10;
+                set_sda(*t, !ack_low, sda_high, sda_edges);
+                *t += 10;
+                set_scl(*t, true, scl_high, scl_edges);
+                *t += 20;
+                set_scl(*t, false, scl_high, scl_edges);
+            };
+            // IBI: addr 0x08 + R (1) => 0x11, ACK (SDA low)
+            push_byte(0x11, true, &mut t, &mut scl_high, &mut sda_high, &mut scl_edges, &mut sda_edges);
+            // Repeated START: SDA high, SCL high, then SDA low while SCL high
+            t += 10;
+            set_sda(t, true, &mut sda_high, &mut sda_edges);
+            t += 10;
+            set_scl(t, true, &mut scl_high, &mut scl_edges);
+            t += 20;
+            set_sda(t, false, &mut sda_high, &mut sda_edges);
+            t += 20;
+            set_scl(t, false, &mut scl_high, &mut scl_edges);
+            // Broadcast 0x7E + W (0) => 0xFC, ACK
+            push_byte(0xFC, true, &mut t, &mut scl_high, &mut sda_high, &mut scl_edges, &mut sda_edges);
+            // STOP: SDA low, SCL high, then SDA high while SCL high
+            t += 10;
+            set_sda(t, false, &mut sda_high, &mut sda_edges);
+            t += 10;
+            set_scl(t, true, &mut scl_high, &mut scl_edges);
+            t += 20;
+            set_sda(t, true, &mut sda_high, &mut sda_edges);
+            let total_samples = t + 200;
+            sigpilot_core::SparseCaptureData {
+                metadata: sigpilot_core::CaptureMetadata {
+                    version: 1,
+                    source_device: "Synthetic I3C".to_string(),
+                    sample_rate_hz: 10_000_000,
+                    channel_count: 2,
+                    enabled_channels: vec![0, 1],
+                    unitsize: 1,
+                    sample_count: total_samples,
+                    captured_at: chrono::Utc::now(),
+                    labels: vec!["SCL".to_string(), "SDA".to_string()],
+                    trigger: None,
+                },
+                channels: vec![
+                    sigpilot_core::SparseDigitalChannel {
+                        channel: 0,
+                        initial_high: true,
+                        transitions: scl_edges,
+                    },
+                    sigpilot_core::SparseDigitalChannel {
+                        channel: 1,
+                        initial_high: true,
+                        transitions: sda_edges,
+                    },
+                ],
+            }
+        };
+
+        let sample_count = capture.metadata.sample_count;
+        let session = GraphSession::default();
+        session.replace_sparse_capture(capture).unwrap();
+        let settings = AnalyzerDecodeSettings::Native(sigpilot_core::NativeDecodeSettings {
+            decoder_id: "i3c".to_string(),
+            protocol_name: "I3C".to_string(),
+            channels: std::collections::BTreeMap::from([
+                ("SDA".to_string(), Some(1)),
+                ("SCL".to_string(), Some(0)),
+            ]),
+            options: std::collections::BTreeMap::new(),
+            primary_channel: 0,
+        });
+        let frames = session
+            .decode_frames_with_backend(&settings, DecoderBackendKind::SaleaeNative)
+            .unwrap();
+        let mut sda_counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut scl_counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for frame in frames.iter() {
+            for marker in &frame.protocol_markers {
+                let target = if marker.channel == Some(1) {
+                    &mut sda_counts
+                } else {
+                    &mut scl_counts
+                };
+                *target.entry(marker.kind.as_str().to_string()).or_default() += 1;
+            }
+        }
+        eprintln!("I3C SDA markers: {sda_counts:?}");
+        eprintln!("I3C SCL markers: {scl_counts:?}");
+        assert!(sda_counts.get("start").copied().unwrap_or(0) >= 1);
+        assert!(sda_counts.get("stop").copied().unwrap_or(0) >= 1);
+        assert!(sda_counts.get("i3c_ibi_ack").copied().unwrap_or(0) >= 1);
+        assert!(sda_counts.get("i3c_restart").copied().unwrap_or(0) >= 1);
+        assert_eq!(sda_counts.get("square").copied().unwrap_or(0), 0);
+        assert_eq!(sda_counts.get("one").copied().unwrap_or(0), 0);
+        assert!(scl_counts.get("up_arrow").copied().unwrap_or(0) >= 1);
+
+        let window_start = frames.first().map(|f| f.start_sample.saturating_sub(100)).unwrap_or(0);
+        let window_len = sample_count.saturating_sub(window_start).min(50_000);
+        let tracks = render_analyzer_tracks(
+            &frames,
+            &[
+                AnalyzerTrackRequest { channel: 1, role: "SDA".to_string() },
+                AnalyzerTrackRequest { channel: 0, role: "SCL".to_string() },
+            ],
+            &WaveformRequest {
+                start_sample: window_start,
+                sample_count: window_len,
+                pixels: 1_200,
+                channels: vec![0, 1],
+            },
+        )
+        .unwrap();
+        assert!(tracks[0]
+            .protocol_markers
+            .iter()
+            .any(|m| m.kind == AnalyzerProtocolMarkerKind::I3cIbiAck));
+        assert!(tracks[0]
+            .protocol_markers
+            .iter()
+            .any(|m| m.kind == AnalyzerProtocolMarkerKind::I3cRestart));
+        assert!(tracks[1]
+            .protocol_markers
+            .iter()
+            .any(|m| m.kind == AnalyzerProtocolMarkerKind::UpArrow));
     }
 
     #[test]

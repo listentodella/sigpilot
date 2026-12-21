@@ -649,16 +649,22 @@ export function analyzerChannelRoles(analyzer: UiAnalyzerInstance): AnalyzerChan
         const assigned = analyzer.nativeChannels[channel.id];
         if (typeof assigned !== "number") return null;
         const channelKind = `${channel.id} ${channel.name} ${channel.typeName ?? ""}`.toLowerCase();
-        const hasMarkers = channelKind.includes("clock") || channelKind.includes("clk");
         const isI2s = analyzer.nativeDecoderId === "i2s" || analyzer.nativeDecoderId === "i2s_pcm";
         const isSwd = analyzer.nativeDecoderId === "swd";
+        const isI3c = analyzer.nativeDecoderId === "i3c";
+        const hasMarkers =
+          channelKind.includes("clock") ||
+          channelKind.includes("clk") ||
+          (isI3c && channelKind.includes("scl"));
         return {
           channel: assigned,
           hasBubbles: isSwd
             ? true
             : isI2s
               ? channelKind.includes("data")
-              : assigned === analyzer.nativePrimaryChannel || !hasMarkers,
+              : isI3c
+                ? !hasMarkers
+                : assigned === analyzer.nativePrimaryChannel || !hasMarkers,
           hasMarkers,
           title: channel.name,
         };

@@ -7,6 +7,44 @@ export interface ProtocolMarkerPalette {
   background: string;
 }
 
+export interface ProtocolMarkerBadgeSpec {
+  label: string;
+  width: number;
+  tone: "start" | "stop" | "error" | "channel";
+}
+
+export const PROTOCOL_MARKER_BADGES: Partial<
+  Record<AnalyzerProtocolMarker["kind"], ProtocolMarkerBadgeSpec>
+> = {
+  i3c_restart: { label: "Sr", width: 17, tone: "start" },
+  i3c_ibi_ack: { label: "IBI", width: 21, tone: "start" },
+  i3c_ibi_nack: { label: "IBI×", width: 25, tone: "stop" },
+  i3c_hot_join: { label: "HJ", width: 17, tone: "channel" },
+  i3c_hdr_enter: { label: "HDR", width: 23, tone: "channel" },
+  i3c_hdr_restart: { label: "HR", width: 18, tone: "start" },
+  i3c_hdr_exit: { label: "HX", width: 18, tone: "stop" },
+  i3c_target_reset: { label: "RST", width: 22, tone: "error" },
+  i3c_parity_error: { label: "PAR", width: 22, tone: "error" },
+};
+
+export function protocolMarkerAccentColor(
+  kind: AnalyzerProtocolMarker["kind"],
+  channelColor: string,
+  palette: ProtocolMarkerPalette,
+): string {
+  const badge = PROTOCOL_MARKER_BADGES[kind];
+  if (badge) {
+    if (badge.tone === "start") return palette.start;
+    if (badge.tone === "stop") return palette.stop;
+    if (badge.tone === "error") return palette.error;
+    return channelColor;
+  }
+  if (kind === "start") return palette.start;
+  if (kind === "stop") return palette.stop;
+  if (kind.startsWith("error_")) return palette.error;
+  return channelColor;
+}
+
 /** Shared by the capture overlay and marker demo; coordinates are CSS pixels. */
 export function drawProtocolMarker(
   context: CanvasRenderingContext2D,
@@ -19,16 +57,32 @@ export function drawProtocolMarker(
   context.save();
   context.shadowColor = "rgba(0, 0, 0, 0.5)";
   context.shadowBlur = 1;
-  context.fillStyle =
-    kind === "start"
-      ? palette.start
-      : kind === "stop"
-        ? palette.stop
-        : kind.startsWith("error_")
-          ? palette.error
-          : channelColor;
-  context.strokeStyle = context.fillStyle;
+  const accentColor = protocolMarkerAccentColor(kind, channelColor, palette);
+  context.fillStyle = accentColor;
+  context.strokeStyle = accentColor;
   context.lineWidth = 1.25;
+  const badge = PROTOCOL_MARKER_BADGES[kind];
+  if (badge) {
+    const height = 13;
+    drawRoundedRect(
+      context,
+      centerX - badge.width / 2,
+      centerY - height / 2,
+      badge.width,
+      height,
+      2.5,
+    );
+    context.fillStyle = palette.background;
+    context.fill();
+    context.stroke();
+    context.fillStyle = accentColor;
+    context.font = "600 8px Roboto, system-ui, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(badge.label, centerX, centerY);
+    context.restore();
+    return;
+  }
   context.beginPath();
   if (kind === "start") {
     context.arc(centerX, centerY, 3.5, 0, Math.PI * 2);

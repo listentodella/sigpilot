@@ -45,6 +45,15 @@ const LOCAL_ANALYZER_PROTOCOL_MARKER_KINDS = new Set<AnalyzerProtocolMarker["kin
   "stop",
   "one",
   "zero",
+  "i3c_restart",
+  "i3c_ibi_ack",
+  "i3c_ibi_nack",
+  "i3c_hot_join",
+  "i3c_hdr_enter",
+  "i3c_hdr_restart",
+  "i3c_hdr_exit",
+  "i3c_target_reset",
+  "i3c_parity_error",
 ]);
 
 interface AnalyzerTrackFrameIndex {
@@ -422,17 +431,21 @@ function analyzerTrackMarkerIndex(frames: DecodedFrame[]) {
 function buildSdaFallbackMarkers(frames: DecodedFrame[]) {
   const markers: AnalyzerProtocolMarker[] = [];
   frames.forEach((frame) => {
-    if (frame.frame_type === "start" || frame.frame_type === "Start" || frame.frame_type === "START") {
+    const frameType = frame.frame_type.toLowerCase();
+    if (frameType === "start") {
       markers.push({ sample: frame.start_sample, kind: "start" });
-    } else if (frame.frame_type === "stop" || frame.frame_type === "Stop" || frame.frame_type === "STOP") {
+    } else if (frameType === "restart") {
+      markers.push({ sample: frame.start_sample, kind: "i3c_restart" });
+    } else if (frameType === "stop") {
       markers.push({ sample: frame.start_sample, kind: "stop" });
-    } else if (frame.frame_type.length !== 4 && frame.frame_type.length !== 5) {
-      return;
-    } else {
-      const frameType = frame.frame_type.toLowerCase();
-      if (frameType === "start" || frameType === "stop") {
-        markers.push({ sample: frame.start_sample, kind: frameType });
-      }
+    } else if (frameType === "hot_join") {
+      markers.push({ sample: frame.start_sample, kind: "i3c_hot_join" });
+    } else if (frameType === "hdr_restart") {
+      markers.push({ sample: frame.start_sample, kind: "i3c_hdr_restart" });
+    } else if (frameType === "hdr_exit") {
+      markers.push({ sample: frame.start_sample, kind: "i3c_hdr_exit" });
+    } else if (frameType === "target_reset") {
+      markers.push({ sample: frame.start_sample, kind: "i3c_target_reset" });
     }
   });
   return sortAndDeduplicateMarkers(markers);

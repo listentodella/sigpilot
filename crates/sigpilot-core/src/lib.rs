@@ -45,11 +45,11 @@ pub use decode::{
     UartStopBits,
 };
 pub use decoder_backend::{
-    DecoderAnnotation, DecoderAnnotationKind, DecoderBackend, DecoderBackendInfo,
-    DecoderBackendIsolation, DecoderBackendKind, DecoderDiagnostic, DecoderField,
-    DecoderFieldValue, DecoderMarker, DecoderOutput, DecoderOutputFrame, LegacyRustDecoder,
-    SaleaeAsyncDecodeStep, SaleaeNativeDecoder, SigrokDecoderCatalog, SigrokDecoderCatalogItem,
-    SigrokDecoderChannel, SigrokDecoderOption, SigrokNativeDecoder,
+    specialize_protocol_markers, DecoderAnnotation, DecoderAnnotationKind, DecoderBackend,
+    DecoderBackendInfo, DecoderBackendIsolation, DecoderBackendKind, DecoderDiagnostic,
+    DecoderField, DecoderFieldValue, DecoderMarker, DecoderOutput, DecoderOutputFrame,
+    LegacyRustDecoder, SaleaeAsyncDecodeStep, SaleaeNativeDecoder, SigrokDecoderCatalog,
+    SigrokDecoderCatalogItem, SigrokDecoderChannel, SigrokDecoderOption, SigrokNativeDecoder,
 };
 pub use device::{DeviceDescriptor, DeviceDriver, DeviceRegistry, DriverIsolation};
 pub use error::{CoreError, Result};

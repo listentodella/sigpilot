@@ -136,15 +136,15 @@ function harness(width = 1_294) {
   };
 }
 
-test("demo draws all 12 markers and 24 gallery previews without a device", () => {
+test("demo draws all 21 markers and 42 gallery previews without a device", () => {
   const demo = harness();
   assert.deepEqual(demo.waveform.dataset.renderedKinds.split(",").sort(), [...fixture.MARKER_KINDS].sort());
-  assert.equal(demo.nodes.get("marker-gallery")!.children.length, 12);
+  assert.equal(demo.nodes.get("marker-gallery")!.children.length, 21);
   const previews = demo.created.filter((node) => node.tag === "canvas" && node.id === "");
-  assert.equal(previews.length, 24);
+  assert.equal(previews.length, 42);
   assert.ok(previews.every((node) => node.dataset.drawnKind && node.commands.some((call) => call.method === "fill" || call.method === "stroke")));
   assert.equal(demo.waveform.width, 2 * demo.waveform.clientWidth);
-  assert.equal(demo.nodes.get("render-status")!.textContent, "当前显示 12 / 12 个标识");
+  assert.equal(demo.nodes.get("render-status")!.textContent, "当前显示 21 / 21 个标识");
 });
 
 test("every marker selects its matching preview, explanation, and SDK example", () => {
@@ -157,9 +157,9 @@ test("every marker selects its matching preview, explanation, and SDK example", 
     assert.ok(demo.nodes.get("sigpilot-example")!.textContent.includes(`kind: "${kind}"`));
     assert.ok(demo.nodes.get("saleae-example")!.textContent.includes(`AnalyzerResults::${fixture.MARKER_DESCRIPTIONS[kind].sdk}`));
   }
-  const target = demo.nodes.get("waveform-targets")!.children.find((node) => node.dataset.kind === "one")!;
+  const target = demo.nodes.get("waveform-targets")!.children.find((node) => node.dataset.kind === "i3c_ibi_ack")!;
   target.click(); demo.flush();
-  assert.ok(demo.nodes.get("detail-note")!.textContent.includes("IBI 接受"));
+  assert.ok(demo.nodes.get("detail-note")!.textContent.includes("IBI"));
 });
 
 test("zoom, pan, offscreen selection, reset and mobile redraw keep valid markers", () => {
@@ -174,11 +174,11 @@ test("zoom, pan, offscreen selection, reset and mobile redraw keep valid markers
   assert.ok(demo.waveform.dataset.renderedKinds.split(",").includes("start"));
   demo.nodes.get("reset-view")!.click(); demo.flush();
   assert.equal(demo.nodes.get("pan")!.disabled, true);
-  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 12);
+  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 21);
   demo.nodes.get("waveform-host")!.clientWidth = 330;
   demo.resize();
   assert.equal(demo.waveform.width, 660);
-  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 12);
+  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 21);
 });
 
 test("theme, preview color, marker scale and labels update the display", () => {

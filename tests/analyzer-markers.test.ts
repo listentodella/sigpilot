@@ -5,6 +5,7 @@ import {
   mergeSortedSamples,
   nearestSortedSample,
   visibleAnalyzerMarkerSamples,
+  visibleAnalyzerProtocolMarkers,
 } from "../src/lib/analyzerMarkers.ts";
 
 test("dense analyzer edges are omitted instead of sampled into arrows", () => {
@@ -40,4 +41,19 @@ test("nearest protocol marker edge uses binary-search neighbors", () => {
   assert.equal(nearestSortedSample([10, 30, 50], 26), 30);
   assert.equal(nearestSortedSample([10, 30, 50], 41), 50);
   assert.equal(nearestSortedSample([], 41), null);
+});
+
+test("I3C semantic markers remain visible even adjacent to dense bit markers", () => {
+  const markers = [
+    { sample: 100, kind: "i3c_hdr_enter" as const },
+    { sample: 102, kind: "one" as const },
+    { sample: 104, kind: "zero" as const },
+    { sample: 106, kind: "i3c_ibi_ack" as const },
+    { sample: 108, kind: "i3c_restart" as const },
+  ];
+  assert.deepEqual(visibleAnalyzerProtocolMarkers(markers, 0, 1_000, 1_000), [
+    { sample: 100, kind: "i3c_hdr_enter" },
+    { sample: 106, kind: "i3c_ibi_ack" },
+    { sample: 108, kind: "i3c_restart" },
+  ]);
 });

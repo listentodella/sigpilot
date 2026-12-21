@@ -413,7 +413,19 @@ export function AnalyzerBubblesOverlay({
         const inset = Math.max(0, rowTopInsets[rowIndex] ?? 0);
         const trackHeight = Math.max(1, rowHeights[rowIndex] - inset);
         const centerY = rowTops[rowIndex] + inset + trackHeight / 2;
-        for (const marker of visibleAnalyzerProtocolMarkers(track.markers, viewStart, viewSamples, width)) {
+        const visibleMarkers = visibleAnalyzerProtocolMarkers(
+          track.markers,
+          viewStart,
+          viewSamples,
+          width,
+        );
+        const orderedMarkers =
+          visibleMarkers.length > 1 && visibleMarkers.some((marker) => protocolMarkerDrawOrder(marker.kind) > 0)
+            ? [...visibleMarkers].sort(
+                (left, right) => protocolMarkerDrawOrder(left.kind) - protocolMarkerDrawOrder(right.kind),
+              )
+            : visibleMarkers;
+        for (const marker of orderedMarkers) {
           const edgeSamples = protocolMarkerEdgeSamples(
             track,
             marker.kind,
@@ -738,13 +750,39 @@ function protocolMarkerEdgeSamples(
       analyzer.nativeDecoderKey === "spi" ||
       analyzer.nativeDecoderKey === "i2s" ||
       analyzer.nativeDecoderKey === "smbus" ||
+      analyzer.nativeDecoderKey === "i3c" ||
+      analyzer.nativeDecoderKey === "i2c" ||
       analyzer.analyzerTypeKey === "spi" ||
       analyzer.analyzerTypeKey === "i2s" ||
-      analyzer.analyzerTypeKey === "smbus";
+      analyzer.analyzerTypeKey === "smbus" ||
+      analyzer.analyzerTypeKey === "i3c" ||
+      analyzer.analyzerTypeKey === "i2c";
     if (!clockProtocol) return [];
     return kind === "up_arrow" ? channel.rising_edges : channel.falling_edges;
   }
   return [];
+}
+
+function protocolMarkerDrawOrder(
+  kind: import("../lib/api").AnalyzerProtocolMarker["kind"],
+): number {
+  if (kind.startsWith("error_") || kind === "i3c_target_reset" || kind === "i3c_parity_error") {
+    return 3;
+  }
+  if (
+    kind === "i3c_ibi_ack" ||
+    kind === "i3c_ibi_nack" ||
+    kind === "i3c_hot_join" ||
+    kind === "i3c_hdr_enter" ||
+    kind === "i3c_hdr_restart" ||
+    kind === "i3c_hdr_exit"
+  ) {
+    return 2;
+  }
+  if (kind === "start" || kind === "stop" || kind === "i3c_restart") {
+    return 1;
+  }
+  return 0;
 }
 
 function mergedEdgeSamples(channel: WaveformTile["channels"][number]) {

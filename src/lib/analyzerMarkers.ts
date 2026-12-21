@@ -139,5 +139,10 @@ function firstMarkerAtOrAfter(markers: AnalyzerProtocolMarker[], sample: number)
 }
 
 function isPriorityProtocolMarker(kind: AnalyzerProtocolMarker["kind"]) {
-  return kind === "start" || kind === "stop" || kind.startsWith("error_");
+  return (
+    kind === "start" ||
+    kind === "stop" ||
+    kind.startsWith("error_") ||
+    kind.startsWith("i3c_")
+  );
 }

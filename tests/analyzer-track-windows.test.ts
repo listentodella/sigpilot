@@ -195,6 +195,39 @@ test("high zoom keeps dense decoded frames as individual bubbles", () => {
   assert.equal(overview.bubbles[0].result_count, denseFrames.length);
 });
 
+test("local analyzer protocol markers preserve I3C semantic marker kinds and fallbacks", () => {
+  const i3cFrames: DecodedFrame[] = [
+    {
+      ...frames[0],
+      frame_type: "ibi",
+      protocol_markers: [
+        { channel: 1, sample: 12, kind: "i3c_ibi_ack" },
+        { channel: 1, sample: 25, kind: "i3c_restart" },
+        { channel: 1, sample: 35, kind: "i3c_parity_error" },
+      ],
+    },
+  ];
+  assert.deepEqual(
+    localProtocolMarkersForAnalyzerTrack(i3cFrames, { channel: 1, role: "SDA" }, 0, 100),
+    [
+      { sample: 12, kind: "i3c_ibi_ack" },
+      { sample: 25, kind: "i3c_restart" },
+      { sample: 35, kind: "i3c_parity_error" },
+    ],
+  );
+  const fallbackI3cFrames: DecodedFrame[] = [
+    { ...frames[0], frame_type: "restart", protocol_markers: [] },
+    { ...frames[1], frame_type: "target_reset", protocol_markers: [] },
+  ];
+  assert.deepEqual(
+    localProtocolMarkersForAnalyzerTrack(fallbackI3cFrames, { channel: 1, role: "SDA" }, 0, 100),
+    [
+      { sample: 10, kind: "i3c_restart" },
+      { sample: 40, kind: "i3c_target_reset" },
+    ],
+  );
+});
+
 test("local analyzer protocol markers synthesize I2C start and stop fallbacks", () => {
   const fallbackFrames: DecodedFrame[] = [
     { ...frames[0], frame_type: "start", protocol_markers: [] },

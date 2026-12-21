@@ -16,6 +16,15 @@ pub enum ProtocolMarkerKind {
     Stop,
     One,
     Zero,
+    I3cRestart,
+    I3cIbiAck,
+    I3cIbiNack,
+    I3cHotJoin,
+    I3cHdrEnter,
+    I3cHdrRestart,
+    I3cHdrExit,
+    I3cTargetReset,
+    I3cParityError,
     // Box the String itself so the common enum occupies two machine words.
     Custom(Box<String>),
 }
@@ -35,6 +44,15 @@ impl ProtocolMarkerKind {
             Self::Stop => "stop",
             Self::One => "one",
             Self::Zero => "zero",
+            Self::I3cRestart => "i3c_restart",
+            Self::I3cIbiAck => "i3c_ibi_ack",
+            Self::I3cIbiNack => "i3c_ibi_nack",
+            Self::I3cHotJoin => "i3c_hot_join",
+            Self::I3cHdrEnter => "i3c_hdr_enter",
+            Self::I3cHdrRestart => "i3c_hdr_restart",
+            Self::I3cHdrExit => "i3c_hdr_exit",
+            Self::I3cTargetReset => "i3c_target_reset",
+            Self::I3cParityError => "i3c_parity_error",
             Self::Custom(value) => value,
         }
     }
@@ -62,6 +80,15 @@ impl From<&str> for ProtocolMarkerKind {
             "stop" => Self::Stop,
             "one" => Self::One,
             "zero" => Self::Zero,
+            "i3c_restart" => Self::I3cRestart,
+            "i3c_ibi_ack" => Self::I3cIbiAck,
+            "i3c_ibi_nack" => Self::I3cIbiNack,
+            "i3c_hot_join" => Self::I3cHotJoin,
+            "i3c_hdr_enter" => Self::I3cHdrEnter,
+            "i3c_hdr_restart" => Self::I3cHdrRestart,
+            "i3c_hdr_exit" => Self::I3cHdrExit,
+            "i3c_target_reset" => Self::I3cTargetReset,
+            "i3c_parity_error" => Self::I3cParityError,
             _ => Self::Custom(Box::new(value.to_owned())),
         }
     }
@@ -140,6 +167,15 @@ mod tests {
             "stop",
             "one",
             "zero",
+            "i3c_restart",
+            "i3c_ibi_ack",
+            "i3c_ibi_nack",
+            "i3c_hot_join",
+            "i3c_hdr_enter",
+            "i3c_hdr_restart",
+            "i3c_hdr_exit",
+            "i3c_target_reset",
+            "i3c_parity_error",
             "plugin-specific",
         ] {
             let encoded = serde_json::to_string(name).unwrap();

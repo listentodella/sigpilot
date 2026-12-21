@@ -559,7 +559,16 @@ export interface AnalyzerProtocolMarker {
     | "start"
     | "stop"
     | "one"
-    | "zero";
+    | "zero"
+    | "i3c_restart"
+    | "i3c_ibi_ack"
+    | "i3c_ibi_nack"
+    | "i3c_hot_join"
+    | "i3c_hdr_enter"
+    | "i3c_hdr_restart"
+    | "i3c_hdr_exit"
+    | "i3c_target_reset"
+    | "i3c_parity_error";
 }
 
 export interface AnalyzerRenderResult {

@@ -114,14 +114,18 @@ function updateControls() {
     card.setAttribute("aria-pressed", String(card.dataset.kind === state.selected));
   });
   const info = MARKER_DESCRIPTIONS[state.selected];
-  element("detail-kind").textContent = `${state.selected} / AnalyzerResults::${info.sdk}`;
+  element("detail-kind").textContent = info.source === "i3c"
+    ? `${state.selected} · SigPilot I3C 语义扩展 (SDK: ${info.sdk})`
+    : `${state.selected} / AnalyzerResults::${info.sdk}`;
   element("detail-title").textContent = info.title;
   element("detail-description").textContent = info.description;
   element("detail-note").textContent = info.note;
   const lane = lanes.find((item) => item.markers.some((marker) => marker.kind === state.selected))!;
   const marker = lane.markers.find((item) => item.kind === state.selected)!;
   element("sigpilot-example").textContent = `// D${lane.channel} 的 AnalyzerTrackWindow.protocol_markers\nconst markers: AnalyzerProtocolMarker[] = [\n  { sample: ${marker.sample}, kind: "${marker.kind}" },\n];`;
-  element("saleae-example").textContent = `// channel 为目标 Channel，sample 为采样点编号\nmResults->AddMarker(\n  ${marker.sample}, AnalyzerResults::${info.sdk}, channel\n);\nmResults->CommitResults();`;
+  element("saleae-example").textContent = info.source === "i3c"
+    ? `// I3C C++ 解码器按 Saleae SDK 发送 ${info.sdk} + FrameV2\n// SigPilot 解码管线会自动将其升级为 "${marker.kind}"\nmResults->AddMarker(\n  ${marker.sample}, AnalyzerResults::${info.sdk}, mSettings->mSdaChannel\n);\nmResults->CommitResults();`
+    : `// channel 为目标 Channel，sample 为采样点编号\nmResults->AddMarker(\n  ${marker.sample}, AnalyzerResults::${info.sdk}, channel\n);\nmResults->CommitResults();`;
 }
 
 function drawLane(context: CanvasRenderingContext2D, lane: MarkerDemoLane, centerY: number, left: number, width: number) {
@@ -207,9 +211,9 @@ function drawWaveform() {
         context.fillStyle = light ? "#657388" : "#a9b2bf";
         context.font = "10px ui-monospace, monospace";
         const info = MARKER_DESCRIPTIONS[marker.kind];
-        const estimatedLabelWidth = info.sdk.length * 6;
+        const estimatedLabelWidth = info.label.length * 6;
         const labelX = Math.min(left + plotWidth - estimatedLabelWidth / 2, Math.max(left + estimatedLabelWidth / 2, centerX));
-        context.fillText(info.sdk, labelX, centerY + 32);
+        context.fillText(info.label, labelX, centerY + 32);
       }
       const target = document.createElement("button");
       target.type = "button";
@@ -218,7 +222,7 @@ function drawWaveform() {
       target.style.top = `${centerY}px`;
       target.style.width = target.style.height = `${Math.max(28, state.markerScale * 15)}px`;
       target.dataset.kind = marker.kind;
-      target.setAttribute("aria-label", `选择 ${MARKER_DESCRIPTIONS[marker.kind].sdk}，采样点 ${marker.sample}`);
+      target.setAttribute("aria-label", `选择 ${MARKER_DESCRIPTIONS[marker.kind].label}，采样点 ${marker.sample}`);
       target.title = `${marker.kind} @ ${marker.sample}`;
       target.addEventListener("click", () => selectMarker(marker.kind));
       fragment.append(target);
@@ -238,8 +242,8 @@ function scheduleDraw() {
   if (pendingFrame !== null) return;
   pendingFrame = window.requestAnimationFrame(() => {
     pendingFrame = null;
-    for (const item of previewCanvases) drawPreview(item.canvas, item.kind, item.scale, item.scale === 1 ? 28 : 68, 62);
-    drawPreview(element<HTMLCanvasElement>("detail-preview"), state.selected, 4, 112, 96);
+    for (const item of previewCanvases) drawPreview(item.canvas, item.kind, item.scale, item.scale === 1 ? 34 : 108, 62);
+    drawPreview(element<HTMLCanvasElement>("detail-preview"), state.selected, 4, 136, 96);
     drawWaveform();
   });
 }
