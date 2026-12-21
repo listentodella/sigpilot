@@ -4612,7 +4612,10 @@ fn hla_frames_for_track(mut frames: Vec<DecodedFrame>, upstream: &AnalyzerDecode
         AnalyzerDecodeSettings::Uart(settings) => settings.channel,
         AnalyzerDecodeSettings::I2c(settings) => settings.sda_channel,
         AnalyzerDecodeSettings::Spi(settings) => settings.mosi_channel.or(settings.miso_channel).unwrap_or(settings.clock_channel),
-        _ => return Err(GraphError::InvalidAnalyzer("HLA input must be UART, I2C or SPI".to_string())),
+        AnalyzerDecodeSettings::Native(settings) if settings.decoder_id.eq_ignore_ascii_case("i3c") => {
+            settings.channels.get("SDA").and_then(|channel| *channel).unwrap_or(settings.primary_channel)
+        }
+        _ => return Err(GraphError::InvalidAnalyzer("HLA input must be UART, I2C, I3C or SPI".to_string())),
     };
     // The HLA output has no physical channels of its own. Associate its labels
     // with the input's primary channel so existing track/table renderers see it.
@@ -11139,6 +11142,24 @@ mod tests {
             &[AnalyzerTrackRequest { channel: 2, role: "HLA".to_string() }],
             &WaveformRequest { start_sample: 0, sample_count: 1000, pixels: 600, channels: vec![2] }).unwrap();
         assert!(!tracks[0].bubbles.is_empty());
+
+        let i3c_settings = AnalyzerDecodeSettings::Native(sigpilot_core::NativeDecodeSettings {
+            decoder_id: "i3c".to_string(),
+            protocol_name: "I3C".to_string(),
+            channels: std::collections::BTreeMap::from([("SDA".to_string(), Some(1)), ("SCL".to_string(), Some(0))]),
+            options: std::collections::BTreeMap::new(),
+            primary_channel: 0,
+        });
+        let mut i3c_frame = decoded_frame_for_graph_test(100, 100);
+        i3c_frame.channel_values.clear();
+        i3c_frame.label = "I3C HLA label".to_string();
+        let i3c_frames = hla_frames_for_track(vec![i3c_frame], &i3c_settings).unwrap();
+        assert_eq!(i3c_frames[0].channel_values[0].channel, 1);
+        assert_eq!(i3c_frames[0].channel_values[0].role, "HLA");
+        let i3c_tracks = render_analyzer_tracks(&i3c_frames,
+            &[AnalyzerTrackRequest { channel: 1, role: "HLA".to_string() }],
+            &WaveformRequest { start_sample: 0, sample_count: 1000, pixels: 600, channels: vec![1] }).unwrap();
+        assert!(!i3c_tracks[0].bubbles.is_empty());
     }
     #[test]
     #[ignore = "requires packaged HLA Python and standalone native runtime"]

@@ -1384,16 +1384,28 @@ export function validateHlaAnalyzer(analyzer: UiAnalyzerInstance, analyzers: UiA
   return null;
 }
 
+export function hlaUpstreamChannel(source: UiAnalyzerInstance): number {
+  if (!source.nativeCatalogForm && source.type === "I2C") return source.i2cSdaChannel;
+  if (!source.nativeCatalogForm && source.type === "SPI") {
+    return source.spiMosiChannel ?? source.spiMisoChannel ?? source.spiClockChannel ?? source.channel;
+  }
+  if (source.nativeDecoderId === "i3c") {
+    return source.nativeChannels.SDA ?? source.nativePrimaryChannel;
+  }
+  return source.channel;
+}
+
 /** Drop dependent results whenever an input changes, disappears or becomes invalid. */
 export function reconcileHlaAnalyzers(previous: UiAnalyzerInstance[], next: UiAnalyzerInstance[]) {
   return next.map((analyzer) => {
     if (!analyzer.hla) return analyzer;
     const before = previous.find((item) => item.id === analyzer.id);
     const source = next.find((item) => item.id === analyzer.hla!.upstreamId);
+    const nextChannel = source ? hlaUpstreamChannel(source) : analyzer.channel;
     const changed = !before || analyzerDecodeSignature(before, previous) !== analyzerDecodeSignature(analyzer, next);
-    if (!changed && (!source || source.channel === analyzer.channel)) return analyzer;
+    if (!changed && nextChannel === analyzer.channel) return analyzer;
     return {
-      ...analyzer, channel: source?.channel ?? analyzer.channel,
+      ...analyzer, channel: nextChannel,
       protocolBubbles: [], decodedFrames: [], decodedFrameCount: 0,
       decodedFramesComplete: false, decodedDecodeSignature: null,
       previousFrame: null, nextFrame: null, renderedTracks: [], renderedViewport: null,

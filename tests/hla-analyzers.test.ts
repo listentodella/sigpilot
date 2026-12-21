@@ -51,6 +51,36 @@ test("HLA rejects missing, invalid, wrong backend and cyclic inputs", () => {
   assert.deepEqual(hlaUpstreamAnalyzers([source, hla]), [source]);
 });
 
+test("HLA accepts Saleae Native I3C upstream and tracks its SDA channel", () => {
+  const i3cSource: UiAnalyzerInstance = {
+    ...createAnalyzerInstance("I3C", [], 0, "saleae_native"),
+    id: "i3c-source",
+    channel: 0,
+    nativeDecoderId: "i3c",
+    nativeProtocolName: "I3C",
+    nativePrimaryChannel: 0,
+    nativeChannels: { SDA: 1, SCL: 0 },
+    nativeCatalogForm: true,
+    nativeCatalogChannels: [
+      { id: "SDA", name: "SDA", required: true, order: 0 },
+      { id: "SCL", name: "SCL", required: true, order: 1 },
+    ],
+    configurationValid: true,
+  };
+  const { hla } = fixture();
+  const i3cHla: UiAnalyzerInstance = {
+    ...hla,
+    channel: 0,
+    hla: { ...hla.hla!, upstreamId: i3cSource.id },
+  };
+  assert.deepEqual(hlaUpstreamAnalyzers([i3cSource, i3cHla]), [i3cSource]);
+  assert.equal(validateHlaAnalyzer(i3cHla, [i3cSource, i3cHla]), null);
+  const settings = analyzerDecodeSettings(i3cHla, [i3cSource, i3cHla]);
+  assert.equal(settings?.protocol, "Hla");
+  const reconciled = reconcileHlaAnalyzers([], [i3cSource, i3cHla])[1];
+  assert.equal(reconciled.channel, 1);
+});
+
 test("metadata settings enforce types, finite numbers, bounds and choices", () => {
   const { hla, analyzers } = fixture();
   for (const settings of [{ prefix: 1, count: 2, mode: "a" }, { prefix: "", count: NaN, mode: "a" },

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { inspectHlaExtension, cancelHlaDecodes } from "../lib/api";
-import { hlaUpstreamAnalyzers, validateHlaAnalyzer } from "../lib/analyzers";
+import { hlaUpstreamAnalyzers, hlaUpstreamChannel, validateHlaAnalyzer } from "../lib/analyzers";
 import type { UiAnalyzerInstance } from "../lib/analyzers";
 
 export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
@@ -60,10 +60,10 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
         <label className="analyzerSettingRow"><span className="analyzerSettingLabel">Input Analyzer *</span>
           <span className="analyzerSettingControl"><select value={hla.upstreamId} onChange={(event) => {
             const source = sources.find((item) => item.id === event.target.value);
-            setDraft((current) => ({ ...current, channel: source?.channel ?? current.channel,
+            setDraft((current) => ({ ...current, channel: source ? hlaUpstreamChannel(source) : current.channel,
               hla: { ...current.hla!, upstreamId: event.target.value } }));
           }}>
-            <option value="">Select Saleae Native UART / I2C / SPI</option>
+            <option value="">Select Saleae Native UART / I2C / I3C / SPI</option>
             {sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
           </select></span>
         </label>
@@ -87,7 +87,7 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
         <div><button className="analyzerDialogButton" type="button" onClick={onCancel}>Cancel</button>
         <button className="analyzerDialogButton primary" type="button" disabled={loading || Boolean(error) || Boolean(validation)} onClick={() => {
           const source = sources.find((item) => item.id === hla.upstreamId)!;
-          onSave({ ...draft, channel: source.channel, configurationValid: true });
+          onSave({ ...draft, channel: hlaUpstreamChannel(source), configurationValid: true });
         }}>Save</button></div>
       </footer>
     </section>
