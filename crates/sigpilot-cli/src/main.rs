@@ -14,8 +14,8 @@ use std::{
 
 use anyhow::{anyhow, bail, Result};
 use sigpilot_core::{
-    AnalyzerDecodeSettings, DeviceRegistry, I2cDecodeSettings, SpiDecodeSettings,
-    UartDecodeSettings, UartParity, UartStopBits,
+    AnalyzerDecodeSettings, DeviceRegistry, I2cDecodeSettings, NativeDecodeSettings,
+    NativeOptionValue, SpiDecodeSettings, UartDecodeSettings, UartParity, UartStopBits,
 };
 
 use crate::{
@@ -80,7 +80,7 @@ COMMANDS:
   devices   Enumerate attached logic analyzers (Saleae / Kingst / PXLogic / Demo) and capabilities
   capture   Capture digital signals to unified .sigcap (or .sal/.vcd/.sr) with signal health summary
   info      Inspect metadata and per-channel activity of a .sigcap / .sal / .pxl / .pxcap file
-  decode    Decode SPI / I2C / UART via Saleae native LLA and optional Python HLA
+  decode    Decode SPI / I2C / I3C / UART via Saleae native LLA and optional Python HLA
   measure   Measure exact pulse widths, duty cycle, and frequency on a channel
   edges     Query exact rising/falling edge timestamps on a channel
   convert   Convert between .sigcap, .sal (Saleae), .vcd, and .sr (sigrok)
@@ -384,9 +384,11 @@ fn cmd_decode(args: &[String]) -> Result<()> {
     let mut spi_msb = true;
     let mut cs_active_low = true;
 
-    // I2C options
+    // I2C / I3C options
     let mut sda: Option<u8> = None;
     let mut scl: Option<u8> = None;
+    let mut scl_glitch_filter_ns: u32 = 0;
+    let mut sda_glitch_filter_ns: u32 = 0;
 
     // UART options
     let mut uart_rx: Option<u8> = None;
@@ -415,10 +417,10 @@ fn cmd_decode(args: &[String]) -> Result<()> {
             "-h" | "--help" => {
                 println!(
                     "\
-USAGE: sigpilot decode <FILE> --protocol <spi|i2c|uart> [PROTOCOL_OPTS] [HLA_OPTS] [OUT_OPTS]
+USAGE: sigpilot decode <FILE> --protocol <spi|i2c|i3c|uart> [PROTOCOL_OPTS] [HLA_OPTS] [OUT_OPTS]
 
 PROTOCOL OPTIONS:
-  -p, --protocol <NAME>    spi | i2c | uart
+  -p, --protocol <NAME>    spi | i2c | i3c | uart
 
   SPI:
       --sclk <CH>          Clock channel (required)
@@ -432,9 +434,11 @@ PROTOCOL OPTIONS:
       --lsb                LSB-first bit order (default: MSB-first)
       --cs-active-high     Active-high CS (default: active-low)
 
-  I2C:
+  I2C / I3C:
       --sda <CH>           SDA channel (required)
       --scl <CH>           SCL channel (required)
+      --scl-glitch-ns <N>  I3C SCL glitch filter in ns (0..1000; default: 0)
+      --sda-glitch-ns <N>  I3C SDA glitch filter in ns (0..1000; default: 0)
 
   UART:
       --rx, --channel <CH> RX/TX signal channel (required)
@@ -498,6 +502,12 @@ OUTPUT OPTIONS:
             "--cs-active-high" => cs_active_low = false,
             "--sda" => sda = Some(parse_channel(&take_value(args, &mut i, "--sda")?)?),
             "--scl" => scl = Some(parse_channel(&take_value(args, &mut i, "--scl")?)?),
+            "--scl-glitch-ns" => {
+                scl_glitch_filter_ns = take_value(args, &mut i, "--scl-glitch-ns")?.parse()?;
+            }
+            "--sda-glitch-ns" => {
+                sda_glitch_filter_ns = take_value(args, &mut i, "--sda-glitch-ns")?.parse()?;
+            }
             "--rx" | "--channel" => {
                 uart_rx = Some(parse_channel(&take_value(args, &mut i, "--rx")?)?)
             }
@@ -543,7 +553,7 @@ OUTPUT OPTIONS:
 
     let input = input.ok_or_else(|| anyhow!("`sigpilot decode` requires an input capture file"))?;
     let protocol_name = protocol_str
-        .ok_or_else(|| anyhow!("`sigpilot decode` requires --protocol spi|i2c|uart"))?
+        .ok_or_else(|| anyhow!("`sigpilot decode` requires --protocol spi|i2c|i3c|uart"))?
         .to_ascii_lowercase();
 
     let protocol = match protocol_name.as_str() {
@@ -568,6 +578,32 @@ OUTPUT OPTIONS:
             sda_channel: sda.ok_or_else(|| anyhow!("I2C decode requires --sda <CH>"))?,
             scl_channel: scl.ok_or_else(|| anyhow!("I2C decode requires --scl <CH>"))?,
         }),
+        "i3c" => {
+            let sda_ch = sda.ok_or_else(|| anyhow!("I3C decode requires --sda <CH>"))?;
+            let scl_ch = scl.ok_or_else(|| anyhow!("I3C decode requires --scl <CH>"))?;
+            if sda_ch == scl_ch {
+                bail!("I3C SDA and SCL cannot use the same channel (D{sda_ch})");
+            }
+            let mut channels = BTreeMap::new();
+            channels.insert("SDA".to_string(), Some(sda_ch));
+            channels.insert("SCL".to_string(), Some(scl_ch));
+            let mut options = BTreeMap::new();
+            options.insert(
+                "SCL glitch filter (ns)".to_string(),
+                NativeOptionValue::Integer(scl_glitch_filter_ns as i64),
+            );
+            options.insert(
+                "SDA glitch filter (ns)".to_string(),
+                NativeOptionValue::Integer(sda_glitch_filter_ns as i64),
+            );
+            AnalyzerDecodeSettings::Native(NativeDecodeSettings {
+                decoder_id: "i3c".to_string(),
+                protocol_name: "I3C".to_string(),
+                channels,
+                options,
+                primary_channel: sda_ch,
+            })
+        }
         "uart" => AnalyzerDecodeSettings::Uart(UartDecodeSettings {
             channel: uart_rx.ok_or_else(|| anyhow!("UART decode requires --rx <CH>"))?,
             baud_rate: uart_baud,
@@ -577,7 +613,7 @@ OUTPUT OPTIONS:
             parity: uart_parity,
             msb_first: uart_msb,
         }),
-        other => bail!("unsupported protocol '{other}'; expected spi, i2c, or uart"),
+        other => bail!("unsupported protocol '{other}'; expected spi, i2c, i3c, or uart"),
     };
 
     let summary = run_decode(&DecodeOptions {

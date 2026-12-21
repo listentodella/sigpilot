@@ -1337,7 +1337,8 @@ function formatAsciiValue(value: number): string {
 
 export function hlaUpstreamAnalyzers(analyzers: UiAnalyzerInstance[], selfId?: string) {
   return analyzers.filter((item) => item.id !== selfId && !item.hla &&
-    item.decoderBackend === "saleae_native" && CORE_ANALYZER_TYPES.includes(item.type as typeof CORE_ANALYZER_TYPES[number]) &&
+    item.decoderBackend === "saleae_native" &&
+    (CORE_ANALYZER_TYPES.includes(item.type as typeof CORE_ANALYZER_TYPES[number]) || item.nativeDecoderId === "i3c") &&
     item.configurationValid && hlaUpstreamConfigValid(item));
 }
 
@@ -1347,6 +1348,11 @@ function hlaUpstreamConfigValid(item: UiAnalyzerInstance) {
     Number.isInteger(item.uartDataBits) && item.uartDataBits >= 5 && item.uartDataBits <= 9 &&
     [1, 1.5, 2].includes(item.uartStopBits) && ["none", "even", "odd"].includes(item.uartParity);
   if (item.type === "I2C") return channelValid(item.i2cSdaChannel) && channelValid(item.i2cSclChannel) && item.i2cSdaChannel !== item.i2cSclChannel;
+  if (item.nativeDecoderId === "i3c") {
+    const sda = item.nativeChannels.SDA;
+    const scl = item.nativeChannels.SCL;
+    return sda != null && scl != null && channelValid(sda) && channelValid(scl) && sda !== scl;
+  }
   if (item.type === "SPI") {
     const channels = [item.spiMosiChannel, item.spiMisoChannel, item.spiClockChannel, item.spiEnableChannel]
       .filter((channel): channel is number => channel !== null);
@@ -1363,7 +1369,7 @@ export function validateHlaAnalyzer(analyzer: UiAnalyzerInstance, analyzers: UiA
   if (analyzer.decoderBackend !== "saleae_native") return "HLA requires the Saleae Native backend.";
   if (!hla.manifestPath.trim() || !hla.entryPoint.trim()) return "Missing extension manifest or entry point.";
   if (!hlaUpstreamAnalyzers(analyzers, analyzer.id).some((item) => item.id === hla.upstreamId)) {
-    return "Select a valid Saleae Native UART, I2C or SPI input analyzer (not another HLA).";
+    return "Select a valid Saleae Native UART, I2C, I3C or SPI input analyzer (not another HLA).";
   }
   if (!hla.settingMetadata) return "Inspect the extension before saving its settings.";
   for (const field of hla.settingMetadata) {

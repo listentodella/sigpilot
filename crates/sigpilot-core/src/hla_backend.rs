@@ -52,14 +52,18 @@ impl HlaDecodeSettings {
                 "HLA requires an extension entry point and upstream analyzer".into(),
             ));
         }
-        if !matches!(
-            self.upstream.as_ref(),
+        let valid_upstream = match self.upstream.as_ref() {
             AnalyzerDecodeSettings::Uart(_)
-                | AnalyzerDecodeSettings::I2c(_)
-                | AnalyzerDecodeSettings::Spi(_)
-        ) {
+            | AnalyzerDecodeSettings::I2c(_)
+            | AnalyzerDecodeSettings::Spi(_) => true,
+            AnalyzerDecodeSettings::Native(native) => {
+                native.decoder_id.eq_ignore_ascii_case("i3c")
+            }
+            AnalyzerDecodeSettings::Hla(_) => false,
+        };
+        if !valid_upstream {
             return Err(CoreError::Decode(
-                "HLA v1 supports only Saleae UART, I2C or SPI upstreams (no HLA chains)".into(),
+                "HLA v1 supports only Saleae UART, I2C, I3C or SPI upstreams (no HLA chains)".into(),
             ));
         }
         if self.time_origin.denominator == 0 {

@@ -1,6 +1,6 @@
 ---
 name: sigpilot-cli
-description: Drive multi-vendor logic analyzers (Saleae / Kingst / PXLogic / Demo) headlessly with `sigpilot` for automated signal capture (`.sigcap`), SPI/I2C/UART protocol decoding, Python HLA decoding, pulse/frequency/edge measurement, and `.sigcap` <-> `.sal`/`.vcd`/`.sr` conversion without launching a desktop GUI. Triggers - sigpilot, logic analyzer, 逻辑分析仪, 抓波形, 抓包, Saleae, Kingst, PXLogic, sigcap, sal, SPI decode, I2C decode, UART decode, HLA, protocol analysis, timing measurement.
+description: Drive multi-vendor logic analyzers (Saleae / Kingst / PXLogic / Demo) headlessly with `sigpilot` for automated signal capture (`.sigcap`), SPI/I2C/I3C/UART protocol decoding, Python HLA decoding, pulse/frequency/edge measurement, and `.sigcap` <-> `.sal`/`.vcd`/`.sr` conversion without launching a desktop GUI. Triggers - sigpilot, logic analyzer, 逻辑分析仪, 抓波形, 抓包, Saleae, Kingst, PXLogic, sigcap, sal, SPI decode, I2C decode, I3C decode, UART decode, HLA, protocol analysis, timing measurement.
 ---
 
 # SigPilot Headless Logic Analyzer CLI
@@ -39,6 +39,9 @@ sigpilot decode /tmp/capture.sigcap \
 
 # I2C
 sigpilot decode /tmp/capture.sigcap --protocol i2c --sda 0 --scl 1 --json
+
+# I3C (optional glitch filters in ns)
+sigpilot decode /tmp/capture.sigcap --protocol i3c --sda 0 --scl 1 --scl-glitch-ns 0 --sda-glitch-ns 0 --json
 
 # UART
 sigpilot decode /tmp/capture.sigcap --protocol uart --rx 0 --baud 115200 --json

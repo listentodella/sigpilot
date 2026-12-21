@@ -13,7 +13,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RESOURCE_ROOT = join(ROOT, "resources/native");
 const MANIFEST = "native-runtime-manifest.json";
 const SCHEMA = 2;
-const SOURCE_PATHS = ["native/hla-analyzer-sidecar", "native/sigrok-analyzer-sidecar", "native/saleae-analyzer-sidecar",
+const SOURCE_PATHS = ["native/analyzers", "native/hla-analyzer-sidecar", "native/sigrok-analyzer-sidecar", "native/saleae-analyzer-sidecar",
   "vendor/pxview-sigrokdecode", "vendor/saleae-standalone", "vendor/nlohmann-json",
   "scripts/prepare-tauri-resources.sh", "scripts/prepare-tauri-resources.mjs", "scripts/native-runtime.mjs",
   "scripts/smoke-native-runtime.mjs", "scripts/package-python-runtime.py", "scripts/normalize-python-runtime.mjs", "scripts/install-macos-native-deps.sh",

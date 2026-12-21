@@ -52,6 +52,47 @@ const saleaeArgs = ["--runtime-root", join(saleae, "runtime")];
 const saleaeProbe = invoke(saleaeExe, [...saleaeArgs, "--probe"]);
 assert.equal(saleaeProbe.available, true);
 assert.ok(saleaeProbe.protocols.includes("SPI"));
+assert.ok(saleaeProbe.protocols.includes("I3C"));
+const i3cEdges = { sda: [], scl: [] };
+{
+  let sda = 1, scl = 1, t = 100;
+  const half = 20;
+  const setSda = (v) => { if (sda !== v) { i3cEdges.sda.push(t); sda = v; } };
+  const setScl = (v) => { if (scl !== v) { i3cEdges.scl.push(t); scl = v; } };
+  const bit = (b) => { setSda(b); t += half / 2; setScl(1); t += half; setScl(0); t += half / 2; };
+  const byte = (v, tbit) => { for (let i = 7; i >= 0; i -= 1) bit((v >> i) & 1); bit(tbit); };
+  setSda(1); t += half; setScl(1); t += half; setSda(0); t += half; setScl(0); t += half; // START
+  byte((0x7e << 1) | 0, 0); // 7'h7E + W + ACK
+  byte(0x06, 1); // RSTDAA broadcast CCC (odd parity = 1)
+  setSda(0); t += half; setScl(1); t += half; setSda(1); t += half; // STOP
+  // IBI request (0x08 + R + ACK) -> STOP
+  t += half; setSda(0); t += half; setScl(0); t += half; // START
+  byte((0x08 << 1) | 1, 0); // IBI address 0x08 + R + ACK
+  setSda(0); t += half; setScl(1); t += half; setSda(1); t += half; // STOP
+  // Private SDR Read terminated by Controller pulling SDA low during 9th-clock T-bit HIGH
+  t += half; setSda(0); t += half; setScl(0); t += half; // START
+  byte((0x7e << 1) | 0, 0); // 7'h7E + W + ACK
+  setSda(1); t += half; setScl(1); t += half; setSda(0); t += half; setScl(0); t += half; // rSTART
+  byte((0x08 << 1) | 1, 0); // 0x08 + R + ACK
+  for (let i = 7; i >= 0; i -= 1) bit((0x5a >> i) & 1); // 8 data bits of 0x5A
+  setSda(1); t += half / 2; setScl(1); t += half / 2; setSda(0); t += half / 2; setScl(0); t += half / 2; // T-bit=1 aborted by Controller (Sr)
+  setSda(0); t += half; setScl(1); t += half; setSda(1); t += half; // STOP
+  const i3cResult = invoke(saleaeExe, [...saleaeArgs, "--decode"], {
+    format: "pxlogic.decoder.v1",
+    sample_rate_hz: 50_000_000,
+    sample_count: t + 100,
+    channel_count: 2,
+    initial_levels: [1, 1],
+    edges: [{ channel: 0, samples: i3cEdges.sda }, { channel: 1, samples: i3cEdges.scl }],
+    decoder: { protocol: "i3c", channels: { SDA: 0, SCL: 1 }, options: { "SCL glitch filter (ns)": 0, "SDA glitch filter (ns)": 0 } },
+  });
+  assert.equal(i3cResult.backend, "saleae_native");
+  assert.ok(i3cResult.frames.some((frame) => frame.row === "address" && frame.channel_values.some((v) => v.value === 0x7e)));
+  assert.ok(i3cResult.frames.some((frame) => frame.row === "ccc" && frame.channel_values.some((v) => v.value === 0x06)));
+  assert.ok(i3cResult.frames.some((frame) => frame.row === "ibi" && frame.channel_values.some((v) => v.value === 0x08)));
+  assert.ok(i3cResult.frames.some((frame) => frame.row === "data" && frame.channel_values.some((v) => v.value === 0x5a)));
+  assert.equal(i3cResult.frames.filter((frame) => frame.row === "error").length, 0);
+}
 const fixture = JSON.parse(readFileSync(join(project, "testdata/decoders/spi-conformance-v1.json"), "utf8")).cases[0];
 const spiResult = invoke(saleaeExe, [...saleaeArgs, "--decode"], fixture);
 assert.equal(spiResult.backend, "saleae_native");

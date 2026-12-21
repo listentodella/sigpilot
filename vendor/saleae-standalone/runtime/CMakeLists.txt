@@ -13,6 +13,8 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 
 set(SALEAE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(SIGPILOT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
+set(SIGPILOT_FIRST_PARTY_ANALYZERS_ROOT "${SIGPILOT_REPO_ROOT}/native/analyzers")
 set(SALEAE_SDK_ROOT "${SALEAE_ROOT}/sdk/AnalyzerSDK")
 set(SALEAE_TESTLIB_ROOT "${SALEAE_SDK_ROOT}/testlib")
 
@@ -131,6 +133,7 @@ set(SALEAE_ANALYZER_CATALOG
     "hdlc-analyzer|hdlc_analyzer"
     "hdmi-cec-analyzer|hdmi_cec_analyzer"
     "i2c-analyzer|i2c_analyzer"
+    "i3c-analyzer|i3c_analyzer"
     "i2s-analyzer|i2s_analyzer"
     "jtag-analyzer|jtag_analyzer"
     "lin-analyzer|lin_analyzer"
@@ -187,8 +190,13 @@ foreach(ANALYZER_ENTRY IN LISTS SALEAE_SELECTED_ANALYZERS)
     string(REPLACE "|" ";" ANALYZER_PARTS "${ANALYZER_ENTRY}")
     list(GET ANALYZER_PARTS 0 ANALYZER_DIRECTORY)
     list(GET ANALYZER_PARTS 1 ANALYZER_TARGET)
+    if(EXISTS "${SIGPILOT_FIRST_PARTY_ANALYZERS_ROOT}/${ANALYZER_DIRECTORY}/CMakeLists.txt")
+        set(ANALYZER_SOURCE_DIR "${SIGPILOT_FIRST_PARTY_ANALYZERS_ROOT}/${ANALYZER_DIRECTORY}")
+    else()
+        set(ANALYZER_SOURCE_DIR "${SALEAE_ROOT}/analyzers/${ANALYZER_DIRECTORY}")
+    endif()
     add_subdirectory(
-        "${SALEAE_ROOT}/analyzers/${ANALYZER_DIRECTORY}"
+        "${ANALYZER_SOURCE_DIR}"
         "${ANALYZER_DIRECTORY}"
     )
     set_target_properties(${ANALYZER_TARGET} PROPERTIES
@@ -204,7 +212,9 @@ foreach(ANALYZER_ENTRY IN LISTS SALEAE_SELECTED_ANALYZERS)
             BUILD_RPATH "$ORIGIN"
             INSTALL_RPATH "$ORIGIN")
     endif()
-    install(FILES "${SALEAE_ROOT}/analyzers/${ANALYZER_DIRECTORY}/LICENSE"
-        DESTINATION "licenses/${ANALYZER_DIRECTORY}"
-    )
+    if(EXISTS "${ANALYZER_SOURCE_DIR}/LICENSE")
+        install(FILES "${ANALYZER_SOURCE_DIR}/LICENSE"
+            DESTINATION "licenses/${ANALYZER_DIRECTORY}"
+        )
+    endif()
 endforeach()

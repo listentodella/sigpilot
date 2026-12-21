@@ -415,6 +415,7 @@ std::string ProtocolNameForId(const std::string& id)
         {"hdlc", "HDLC"},
         {"hdmi_cec", "HDMI CEC"},
         {"i2c", "I2C"},
+        {"i3c", "I3C"},
         {"i2s", "I2S / PCM"},
         {"jtag", "JTAG"},
         {"lin", "LIN"},
@@ -749,7 +750,7 @@ std::string SpecializedChannelTitle(const std::string& protocol, const std::stri
     const auto id = Lower(protocol);
     const auto role = Lower(key);
     if(id == "uart" || id == "serial" || id == "async_serial") return "Input Channel";
-    if(id == "i2c") return role == "sda" ? "SDA" : "SCL";
+    if(id == "i2c" || id == "i3c") return role == "sda" ? "SDA" : "SCL";
     if(id == "spi") return role == "clk" || role == "clock" ? "Clock" : role == "cs" || role == "enable" ? "Enable" : role == "mosi" ? "MOSI" : "MISO";
     if(id == "i2s" || id == "i2s_pcm")
     {
@@ -776,6 +777,11 @@ std::optional<std::pair<std::string, json>> SpecializedOption(const std::string&
         if(key == "bit_order") return {{"Significant Bit", value == "msb-first" ? 1 : 0}};
         if(key == "invert_rx" || key == "inverted")
             return {{"Signal inversion", value.is_boolean() ? json(value.get<bool>() ? 1 : 0) : json(value.get<int>() != 0 ? 1 : 0)}};
+    }
+    if(id == "i3c")
+    {
+        if(key == "scl_glitch_filter_ns") return {{"SCL glitch filter (ns)", value}};
+        if(key == "sda_glitch_filter_ns") return {{"SDA glitch filter (ns)", value}};
     }
     if(id == "spi")
     {
@@ -931,7 +937,7 @@ unsigned ChannelForField(
         if(field == "mosi") return ConfiguredChannel(channels, "mosi").value_or(primary_channel);
         if(field == "miso") return ConfiguredChannel(channels, "miso").value_or(primary_channel);
     }
-    if(protocol_lower == "i2c") return ConfiguredChannel(channels, "sda").value_or(primary_channel);
+    if(protocol_lower == "i2c" || protocol_lower == "i3c") return ConfiguredChannel(channels, "sda").value_or(primary_channel);
     if(protocol_lower == "uart" || protocol_lower == "serial" || protocol_lower == "async_serial")
         return ConfiguredChannel(channels, "rx").value_or(primary_channel);
     if(protocol_lower == "i2s" || protocol_lower == "i2s_pcm")
@@ -956,6 +962,8 @@ bool ExposeField(const std::string& protocol_lower, const std::string& row, cons
 {
     if(protocol_lower == "uart" || protocol_lower == "serial" || protocol_lower == "async_serial") return field == "data";
     if(protocol_lower == "i2c") return field == "address" || field == "data";
+    if(protocol_lower == "i3c")
+        return field == "address" || field == "data" || field == "ccc" || field == "preamble" || field == "crc" || field == "partial";
     if(protocol_lower == "spi") return field == "mosi" || field == "miso";
     if(protocol_lower == "i2s" || protocol_lower == "i2s_pcm") return field == "data";
     if(protocol_lower == "can") return field == "identifier" || field == "num_data_bytes" || field == "data" || field == "crc" || field == "ack";
@@ -1046,9 +1054,10 @@ std::optional<size_t> MatchingLegacyFrame(
         }
         const auto start = static_cast<std::uint64_t>(std::max<std::int64_t>(legacy.start_sample, 0));
         const auto end = static_cast<std::uint64_t>(std::max<std::int64_t>(legacy.end_sample, 0));
-        if(start == frame.start_sample && (end == frame.end_sample || end + 1 == frame.end_sample))
+        if((start == frame.start_sample || start == frame.start_sample + 1) &&
+           (end == frame.end_sample || end + 1 == frame.end_sample))
             return cursor++;
-        if(start >= frame.start_sample)
+        if(start > frame.start_sample + 1)
             break;
         ++cursor;
     }
@@ -2011,16 +2020,33 @@ json DecodeWithEdges(
                 }
             }
             if(texts.empty()) texts.push_back(frame.type ? frame.type : sr_session_analyzer_name(session.get()));
-            if(const auto label = I2cDisplayLabel(row, texts, i2c_address, i2c_read, i2c_data, i2c_ack, i2c_missing_ack))
+            if(protocol_lower == "i2c")
             {
-                texts = {*label};
-                if(structured_text_without_legacy)
+                if(const auto label = I2cDisplayLabel(row, texts, i2c_address, i2c_read, i2c_data, i2c_ack, i2c_missing_ack))
                 {
-                    for(auto& value : channel_values)
+                    texts = {*label};
+                    if(structured_text_without_legacy)
                     {
-                        value.label = *label;
-                        value.texts = {*label};
+                        for(auto& value : channel_values)
+                        {
+                            value.label = *label;
+                            value.texts = {*label};
+                        }
                     }
+                }
+            }
+            if(protocol_lower == "i3c" && legacy_match && channel_values.empty())
+            {
+                const auto& candidates = bubble_text(*legacy_match, primary_channel);
+                if(!candidates.empty())
+                {
+                    channel_values.push_back(ChannelValueOutput{
+                        primary_channel,
+                        "Data",
+                        candidates.back(),
+                        candidates,
+                        0,
+                    });
                 }
             }
             if(protocol_lower == "lin" && channel_values.empty())

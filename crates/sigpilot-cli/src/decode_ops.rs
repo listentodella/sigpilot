@@ -284,7 +284,14 @@ fn validate_protocol_channels(
         AnalyzerDecodeSettings::Uart(UartDecodeSettings { channel, .. }) => {
             check("UART RX", *channel)?;
         }
-        AnalyzerDecodeSettings::Native(_) | AnalyzerDecodeSettings::Hla(_) => {}
+        AnalyzerDecodeSettings::Native(native) => {
+            for (role, ch) in &native.channels {
+                if let Some(ch) = ch {
+                    check(&format!("{} {role}", native.protocol_name), *ch)?;
+                }
+            }
+        }
+        AnalyzerDecodeSettings::Hla(_) => {}
     }
     Ok(())
 }
@@ -343,7 +350,13 @@ fn is_error_frame(frame: &UnifiedFrame) -> bool {
     let ft = frame.frame_type.to_ascii_lowercase();
     ft.contains("error")
         || ft.contains("nack")
+        || ft == "target_reset"
         || frame.data.contains_key("error")
+        || frame
+            .data
+            .get("parity_ok")
+            .and_then(Value::as_bool)
+            .is_some_and(|ok| !ok)
         || frame
             .data
             .get("ack")
