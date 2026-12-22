@@ -136,15 +136,15 @@ function harness(width = 1_294) {
   };
 }
 
-test("demo draws all 21 markers and 42 gallery previews without a device", () => {
+test("demo draws all 26 markers and 52 gallery previews without a device", () => {
   const demo = harness();
   assert.deepEqual(demo.waveform.dataset.renderedKinds.split(",").sort(), [...fixture.MARKER_KINDS].sort());
-  assert.equal(demo.nodes.get("marker-gallery")!.children.length, 21);
+  assert.equal(demo.nodes.get("marker-gallery")!.children.length, 26);
   const previews = demo.created.filter((node) => node.tag === "canvas" && node.id === "");
-  assert.equal(previews.length, 42);
+  assert.equal(previews.length, 52);
   assert.ok(previews.every((node) => node.dataset.drawnKind && node.commands.some((call) => call.method === "fill" || call.method === "stroke")));
   assert.equal(demo.waveform.width, 2 * demo.waveform.clientWidth);
-  assert.equal(demo.nodes.get("render-status")!.textContent, "当前显示 21 / 21 个标识");
+  assert.equal(demo.nodes.get("render-status")!.textContent, "当前显示 26 / 26 个标识");
 });
 
 test("every marker selects its matching preview, explanation, and SDK example", () => {
@@ -174,11 +174,11 @@ test("zoom, pan, offscreen selection, reset and mobile redraw keep valid markers
   assert.ok(demo.waveform.dataset.renderedKinds.split(",").includes("start"));
   demo.nodes.get("reset-view")!.click(); demo.flush();
   assert.equal(demo.nodes.get("pan")!.disabled, true);
-  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 21);
+  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 26);
   demo.nodes.get("waveform-host")!.clientWidth = 330;
   demo.resize();
   assert.equal(demo.waveform.width, 660);
-  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 21);
+  assert.equal(demo.waveform.dataset.renderedKinds.split(",").length, 26);
 });
 
 test("theme, preview color, marker scale and labels update the display", () => {

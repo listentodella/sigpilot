@@ -202,8 +202,10 @@ test("local analyzer protocol markers preserve I3C semantic marker kinds and fal
       frame_type: "ibi",
       protocol_markers: [
         { channel: 1, sample: 12, kind: "i3c_ibi_ack" },
+        { channel: 1, sample: 20, kind: "i3c_tbit_continue" },
         { channel: 1, sample: 25, kind: "i3c_restart" },
         { channel: 1, sample: 35, kind: "i3c_parity_error" },
+        { channel: 1, sample: 42, kind: "i3c_tbit_0" },
       ],
     },
   ];
@@ -211,8 +213,10 @@ test("local analyzer protocol markers preserve I3C semantic marker kinds and fal
     localProtocolMarkersForAnalyzerTrack(i3cFrames, { channel: 1, role: "SDA" }, 0, 100),
     [
       { sample: 12, kind: "i3c_ibi_ack" },
+      { sample: 20, kind: "i3c_tbit_continue" },
       { sample: 25, kind: "i3c_restart" },
       { sample: 35, kind: "i3c_parity_error" },
+      { sample: 42, kind: "i3c_tbit_0" },
     ],
   );
   const fallbackI3cFrames: DecodedFrame[] = [

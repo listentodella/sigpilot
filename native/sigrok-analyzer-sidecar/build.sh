@@ -34,6 +34,11 @@ fi
 if [[ -n "${SIGPILOT_SIGROK_PYTHON_ROOT:-}" ]]; then
   set -- "$@" "-DPython3_ROOT_DIR=$SIGPILOT_SIGROK_PYTHON_ROOT"
 fi
+if [[ "$(uname -s)" == "Darwin" && -n "${SIGPILOT_PYTHON_EXECUTABLE:-}" ]]; then
+  set -- "$@" \
+    "-DPython3_EXECUTABLE=$SIGPILOT_PYTHON_EXECUTABLE" \
+    "-DPython3_FIND_FRAMEWORK=LAST"
+fi
 python_fingerprint=""
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)

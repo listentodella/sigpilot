@@ -53,7 +53,8 @@ jobs:
           echo "SIGPILOT_NATIVE_TOOLCHAIN=${{ matrix.runner }}-${ImageVersion:-unknown}" >> "$GITHUB_ENV"
           dependencies=image
           if [[ "${{ runner.os }}" == "macOS" ]]; then
-            dependencies="$(brew list --versions glib python@3.13 | shasum -a 256 | cut -d ' ' -f 1)"
+            python_formula="${SIGPILOT_HOMEBREW_PYTHON_FORMULA:-python@3.13}"
+            dependencies="$(brew list --versions glib "$python_formula" | shasum -a 256 | cut -d ' ' -f 1)"
           fi
           echo "dependencies=$dependencies" >> "$GITHUB_OUTPUT"
           native_temp="$(node -p 'process.env.RUNNER_TEMP.replaceAll(String.fromCharCode(92), "/")')"
@@ -102,10 +103,13 @@ jobs:
             echo "SIGPILOT_PYTHON_EXECUTABLE=/usr/bin/python3" >> "$GITHUB_ENV"
             echo "SIGPILOT_SIGROK_PYTHON_ROOT=/usr" >> "$GITHUB_ENV"
           else
-            python_root="$(brew --prefix python@3.13)"
+            python_formula="${SIGPILOT_HOMEBREW_PYTHON_FORMULA:-python@3.13}"
+            python_root="${SIGPILOT_SIGROK_PYTHON_ROOT:-$(brew --prefix "$python_formula")}"
+            python_ver="${python_formula#python@}"
+            python_bin="${SIGPILOT_PYTHON_EXECUTABLE:-$python_root/bin/python${python_ver}}"
             echo "PATH=$python_root/libexec/bin:$PATH" >> "$GITHUB_ENV"
             echo "SIGPILOT_SIGROK_PYTHON_ROOT=$python_root" >> "$GITHUB_ENV"
-            echo "SIGPILOT_PYTHON_EXECUTABLE=$python_root/bin/python3.13" >> "$GITHUB_ENV"
+            echo "SIGPILOT_PYTHON_EXECUTABLE=$python_bin" >> "$GITHUB_ENV"
           fi
 
       - name: Build and verify Windows native runtime

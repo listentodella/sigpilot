@@ -568,7 +568,12 @@ export interface AnalyzerProtocolMarker {
     | "i3c_hdr_restart"
     | "i3c_hdr_exit"
     | "i3c_target_reset"
-    | "i3c_parity_error";
+    | "i3c_parity_error"
+    | "i3c_tbit_0"
+    | "i3c_tbit_1"
+    | "i3c_tbit_continue"
+    | "i3c_tbit_end"
+    | "i3c_tbit_abort";
 }
 
 export interface AnalyzerRenderResult {

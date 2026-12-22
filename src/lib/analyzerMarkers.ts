@@ -1,6 +1,7 @@
 import type { AnalyzerProtocolMarker } from "./api";
 
 export const ANALYZER_MARKER_MINIMUM_GAP_PX = 13;
+export const ANALYZER_TBIT_MARKER_MINIMUM_GAP_PX = 22;
 export const ANALYZER_MARKER_MAXIMUM_RESULTS = 300;
 
 export function visibleAnalyzerMarkerSamples(
@@ -45,6 +46,7 @@ export function visibleAnalyzerProtocolMarkers(
   const width = Math.max(1, widthPx);
   const viewEnd = viewportStart + samples;
   const minimumGapSamples = (ANALYZER_MARKER_MINIMUM_GAP_PX * samples) / width;
+  const tbitMinimumGapSamples = (ANALYZER_TBIT_MARKER_MINIMUM_GAP_PX * samples) / width;
   const first = firstMarkerAtOrAfter(markers, viewportStart);
   const visible: AnalyzerProtocolMarker[] = [];
 
@@ -55,13 +57,16 @@ export function visibleAnalyzerProtocolMarkers(
     if (isPriorityProtocolMarker(marker.kind)) {
       visible.push(marker);
     } else {
+      const requiredGap = marker.kind.startsWith("i3c_tbit_")
+        ? tbitMinimumGapSamples
+        : minimumGapSamples;
       const previousGap = index > 0
         ? marker.sample - markers[index - 1].sample
         : Number.POSITIVE_INFINITY;
       const nextGap = index + 1 < markers.length
         ? markers[index + 1].sample - marker.sample
         : Number.POSITIVE_INFINITY;
-      if (previousGap >= minimumGapSamples && nextGap >= minimumGapSamples) {
+      if (previousGap >= requiredGap && nextGap >= requiredGap) {
         visible.push(marker);
       }
     }
@@ -139,6 +144,9 @@ function firstMarkerAtOrAfter(markers: AnalyzerProtocolMarker[], sample: number)
 }
 
 function isPriorityProtocolMarker(kind: AnalyzerProtocolMarker["kind"]) {
+  if (kind.startsWith("i3c_tbit_")) {
+    return false;
+  }
   return (
     kind === "start" ||
     kind === "stop" ||

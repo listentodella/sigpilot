@@ -46,12 +46,24 @@ bool IsHdrWord( U8 frame_type )
     return frame_type == I3C_FRAME_HDR_COMMAND || frame_type == I3C_FRAME_HDR_DATA;
 }
 
+const char* SdrReadTbitText( bool rising_high, bool falling_high )
+{
+    // MIPI I3C Basic v1.2 §5.1.2.3.4:
+    // - Target drives SDA HIGH on the 9th rising edge when more data follows
+    //   (CONT); if the Controller pulls SDA LOW before SCL falls, it aborts
+    //   the read with a repeated START (CONT+ABORT).
+    // - Target drives SDA LOW on the 9th rising edge to signal End-of-Data (END).
+    if( !rising_high )
+        return "END";
+    return falling_high ? "CONT" : "CONT+ABORT";
+}
+
 const char* TbitText( bool high, bool address, bool read, bool falling )
 {
     if( address )
         return falling ? ( high ? "ABORT" : "CONT" ) : ( high ? "NAK" : "ACK" );
     if( read )
-        return high ? ( falling ? "+CONT" : "ABORT" ) : ( falling ? "+ABORT" : "CONT" );
+        return SdrReadTbitText( high, falling );
     return high ? "PAR1" : "PAR0";
 }
 }
@@ -362,6 +374,9 @@ void I3CAnalyzerResults::GenerateBubbleText( U64 frame_index, Channel& /*channel
             text << ( mandatory ? "[MDB]" : "[IBI]" ) << value;
             AddResultString( text.str().c_str() );
             text.str( "" );
+            const bool read_rising_high = ( frame.mFlags & I3C_FLAG_TBIT_RISING_HIGH ) != 0;
+            const bool read_falling_high = ( frame.mFlags & I3C_FLAG_TBIT_FALLING_HIGH ) != 0;
+            const char* tbit = SdrReadTbitText( read_rising_high, read_falling_high );
             if( mandatory )
             {
                 text << "[MDB] " << value << " " << I3CMdbGroupName( static_cast< U8 >( frame.mData1 ) );
@@ -369,11 +384,11 @@ void I3CAnalyzerResults::GenerateBubbleText( U64 frame_index, Channel& /*channel
                 text.str( "" );
                 text << "I3C IBI Mandatory Data Byte " << value << " (group: "
                      << I3CMdbGroupName( static_cast< U8 >( frame.mData1 ) ) << ", specific interrupt id "
-                     << ( frame.mData1 & 0x1F ) << ")";
+                     << ( frame.mData1 & 0x1F ) << ") + " << tbit;
                 AddResultString( text.str().c_str() );
                 return;
             }
-            text << "[IBI] payload byte " << frame.mData2 << " = " << value;
+            text << "[IBI] payload byte " << frame.mData2 << " = " << value << " + " << tbit;
             AddResultString( text.str().c_str() );
             return;
         }
@@ -407,9 +422,8 @@ void I3CAnalyzerResults::GenerateBubbleText( U64 frame_index, Channel& /*channel
             AddResultString( text.str().c_str() );
             text.str( "" );
             text << "I3C " << ( read ? "read" : "write" ) << " data " << value << " + "
-                 << TbitText( parity_high, false, read, false );
-            if( read )
-                text << TbitText( ( frame.mFlags & I3C_FLAG_TBIT_FALLING_HIGH ) != 0, false, true, true );
+                 << ( read ? SdrReadTbitText( parity_high, ( frame.mFlags & I3C_FLAG_TBIT_FALLING_HIGH ) != 0 )
+                           : ( parity_high ? "PAR1" : "PAR0" ) );
             AddResultString( text.str().c_str() );
             return;
         }

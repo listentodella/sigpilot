@@ -319,6 +319,11 @@ pub enum AnalyzerProtocolMarkerKind {
     I3cHdrExit,
     I3cTargetReset,
     I3cParityError,
+    I3cTbit0,
+    I3cTbit1,
+    I3cTbitContinue,
+    I3cTbitEnd,
+    I3cTbitAbort,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -6932,6 +6937,11 @@ fn analyzer_protocol_marker_kind(kind: &str) -> Option<AnalyzerProtocolMarkerKin
         "i3c_hdr_exit" => AnalyzerProtocolMarkerKind::I3cHdrExit,
         "i3c_target_reset" => AnalyzerProtocolMarkerKind::I3cTargetReset,
         "i3c_parity_error" => AnalyzerProtocolMarkerKind::I3cParityError,
+        "i3c_tbit_0" => AnalyzerProtocolMarkerKind::I3cTbit0,
+        "i3c_tbit_1" => AnalyzerProtocolMarkerKind::I3cTbit1,
+        "i3c_tbit_continue" => AnalyzerProtocolMarkerKind::I3cTbitContinue,
+        "i3c_tbit_end" => AnalyzerProtocolMarkerKind::I3cTbitEnd,
+        "i3c_tbit_abort" => AnalyzerProtocolMarkerKind::I3cTbitAbort,
         _ => return None,
     })
 }
@@ -9715,6 +9725,16 @@ mod tests {
                 kind: "i3c_target_reset".into(),
             },
             sigpilot_core::DecodedProtocolMarker {
+                channel: Some(1),
+                sample: 150,
+                kind: "i3c_tbit_0".into(),
+            },
+            sigpilot_core::DecodedProtocolMarker {
+                channel: Some(1),
+                sample: 160,
+                kind: "i3c_tbit_continue".into(),
+            },
+            sigpilot_core::DecodedProtocolMarker {
                 channel: Some(0),
                 sample: 110,
                 kind: "up_arrow".into(),
@@ -9760,6 +9780,14 @@ mod tests {
                 AnalyzerProtocolMarker {
                     sample: 140,
                     kind: AnalyzerProtocolMarkerKind::I3cTargetReset,
+                },
+                AnalyzerProtocolMarker {
+                    sample: 150,
+                    kind: AnalyzerProtocolMarkerKind::I3cTbit0,
+                },
+                AnalyzerProtocolMarker {
+                    sample: 160,
+                    kind: AnalyzerProtocolMarkerKind::I3cTbitContinue,
                 },
             ]
         );
@@ -9910,8 +9938,18 @@ mod tests {
         assert!(sda_counts.get("stop").copied().unwrap_or(0) >= 1);
         assert!(sda_counts.get("i3c_ibi_ack").copied().unwrap_or(0) >= 1);
         assert!(sda_counts.get("i3c_restart").copied().unwrap_or(0) >= 1);
+        assert!(
+            sda_counts.get("i3c_tbit_0").copied().unwrap_or(0)
+                + sda_counts.get("i3c_tbit_1").copied().unwrap_or(0)
+                >= 1
+        );
+        assert!(sda_counts.get("i3c_tbit_continue").copied().unwrap_or(0) >= 1);
+        assert!(sda_counts.get("i3c_tbit_abort").copied().unwrap_or(0) >= 1);
         assert_eq!(sda_counts.get("square").copied().unwrap_or(0), 0);
         assert_eq!(sda_counts.get("one").copied().unwrap_or(0), 0);
+        assert_eq!(sda_counts.get("zero").copied().unwrap_or(0), 0);
+        assert_eq!(sda_counts.get("dot").copied().unwrap_or(0), 0);
+        assert_eq!(sda_counts.get("x").copied().unwrap_or(0), 0);
         assert!(scl_counts.get("up_arrow").copied().unwrap_or(0) >= 1);
 
         let window_start = frames.first().map(|f| f.start_sample.saturating_sub(100)).unwrap_or(0);

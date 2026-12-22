@@ -57,3 +57,32 @@ test("I3C semantic markers remain visible even adjacent to dense bit markers", (
     { sample: 108, kind: "i3c_restart" },
   ]);
 });
+
+test("I3C T-bit markers stay low-priority when crowded and show up once zoomed in", () => {
+  const markers = [
+    { sample: 100, kind: "start" as const },
+    { sample: 110, kind: "i3c_tbit_0" as const },
+    { sample: 120, kind: "i3c_tbit_continue" as const },
+    { sample: 128, kind: "i3c_tbit_abort" as const },
+    { sample: 132, kind: "i3c_restart" as const },
+    { sample: 200, kind: "i3c_tbit_1" as const },
+    { sample: 260, kind: "i3c_tbit_end" as const },
+    { sample: 300, kind: "stop" as const },
+  ];
+  // 1 sample = 1 px: crowded T-bits (< 22 px gap) hide while priority markers stay.
+  assert.deepEqual(visibleAnalyzerProtocolMarkers(markers, 0, 1_000, 1_000), [
+    { sample: 100, kind: "start" },
+    { sample: 132, kind: "i3c_restart" },
+    { sample: 200, kind: "i3c_tbit_1" },
+    { sample: 260, kind: "i3c_tbit_end" },
+    { sample: 300, kind: "stop" },
+  ]);
+  // Zoomed in (1 sample = 6 px -> min gap 4 samples = 24 px >= 22 px): all T-bits appear cleanly.
+  assert.deepEqual(visibleAnalyzerProtocolMarkers(markers, 90, 100, 600), [
+    { sample: 100, kind: "start" },
+    { sample: 110, kind: "i3c_tbit_0" },
+    { sample: 120, kind: "i3c_tbit_continue" },
+    { sample: 128, kind: "i3c_tbit_abort" },
+    { sample: 132, kind: "i3c_restart" },
+  ]);
+});

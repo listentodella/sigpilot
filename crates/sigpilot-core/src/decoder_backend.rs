@@ -4967,6 +4967,31 @@ pub fn specialize_protocol_markers(protocol: &str, frames: &mut [crate::decode::
                 {
                     crate::ProtocolMarkerKind::I3cParityError
                 }
+                (ft, crate::ProtocolMarkerKind::Zero)
+                    if ft.eq_ignore_ascii_case("ccc") || ft.eq_ignore_ascii_case("data") =>
+                {
+                    crate::ProtocolMarkerKind::I3cTbit0
+                }
+                (ft, crate::ProtocolMarkerKind::One)
+                    if ft.eq_ignore_ascii_case("ccc") || ft.eq_ignore_ascii_case("data") =>
+                {
+                    crate::ProtocolMarkerKind::I3cTbit1
+                }
+                (ft, crate::ProtocolMarkerKind::Dot)
+                    if ft.eq_ignore_ascii_case("data") || ft.eq_ignore_ascii_case("ibi_payload") =>
+                {
+                    crate::ProtocolMarkerKind::I3cTbitContinue
+                }
+                (ft, crate::ProtocolMarkerKind::Square)
+                    if ft.eq_ignore_ascii_case("data") || ft.eq_ignore_ascii_case("ibi_payload") =>
+                {
+                    crate::ProtocolMarkerKind::I3cTbitEnd
+                }
+                (ft, crate::ProtocolMarkerKind::X)
+                    if ft.eq_ignore_ascii_case("data") || ft.eq_ignore_ascii_case("ibi_payload") =>
+                {
+                    crate::ProtocolMarkerKind::I3cTbitAbort
+                }
                 _ => continue,
             };
         }
@@ -5295,13 +5320,16 @@ mod tests {
             make(2, 30, "ibi", vec![("one", 1)]),
             make(3, 40, "ibi", vec![("zero", 1)]),
             make(4, 50, "hot_join", vec![("x", 1)]),
-            make(5, 60, "ccc", vec![("x", 1), ("error_dot", 1)]),
-            make(6, 70, "data", vec![("error_dot", 1)]),
-            make(7, 80, "hdr_data", vec![("one", 1), ("zero", 1)]),
-            make(8, 90, "hdr_restart", vec![("start", 1)]),
-            make(9, 100, "hdr_exit", vec![("stop", 1)]),
-            make(10, 110, "target_reset", vec![("error_x", 1)]),
-            make(11, 120, "stop", vec![("stop", 1)]),
+            make(5, 60, "ccc", vec![("zero", 1), ("x", 1), ("error_dot", 1)]),
+            make(6, 70, "data", vec![("one", 1), ("error_dot", 1)]),
+            make(7, 72, "data", vec![("dot", 1)]),
+            make(8, 74, "data", vec![("square", 1)]),
+            make(9, 76, "ibi_payload", vec![("x", 1)]),
+            make(10, 80, "hdr_data", vec![("one", 1), ("zero", 1)]),
+            make(11, 90, "hdr_restart", vec![("start", 1)]),
+            make(12, 100, "hdr_exit", vec![("stop", 1)]),
+            make(13, 110, "target_reset", vec![("error_x", 1)]),
+            make(14, 120, "stop", vec![("stop", 1)]),
         ];
         specialize_protocol_markers("I3C", &mut frames);
         let kinds: Vec<Vec<&str>> = frames
@@ -5322,8 +5350,11 @@ mod tests {
                 vec!["i3c_ibi_ack"],
                 vec!["i3c_ibi_nack"],
                 vec!["i3c_hot_join"],
-                vec!["i3c_hdr_enter", "i3c_parity_error"],
-                vec!["i3c_parity_error"],
+                vec!["i3c_tbit_0", "i3c_hdr_enter", "i3c_parity_error"],
+                vec!["i3c_tbit_1", "i3c_parity_error"],
+                vec!["i3c_tbit_continue"],
+                vec!["i3c_tbit_end"],
+                vec!["i3c_tbit_abort"],
                 vec!["one", "zero"],
                 vec!["i3c_hdr_restart"],
                 vec!["i3c_hdr_exit"],

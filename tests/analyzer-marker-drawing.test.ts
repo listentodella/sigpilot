@@ -67,9 +67,9 @@ test("demo covers every supported API kind and SDK enum, exactly once", () => {
     enumBody.split(",").map((name) => name.trim()).filter(Boolean),
   );
   assert.equal(SDK_MARKER_KINDS.length, 12);
-  assert.equal(I3C_MARKER_KINDS.length, 9);
+  assert.equal(I3C_MARKER_KINDS.length, 14);
   const kinds = createMarkerDemoLanes().flatMap((lane) => lane.markers.map((marker) => marker.kind));
-  assert.equal(kinds.length, 21);
+  assert.equal(kinds.length, 26);
   assert.deepEqual([...kinds].sort(), [...apiKinds].sort());
 });
 

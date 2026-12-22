@@ -1,6 +1,6 @@
 # 协议标识 Demo
 
-无需硬件或 Tauri，展示 SigPilot 当前支持的全部 **21 种协议标识**（12 种 Saleae SDK 通用标识 + 9 种 I3C 语义扩展标识）。
+无需硬件或 Tauri，展示 SigPilot 当前支持的全部 **26 种协议标识**（12 种 Saleae SDK 通用标识 + 14 种 I3C 语义扩展标识，含 5 种 SDR T-bit 徽章）。
 使用应用实际的 `src/lib/analyzerMarkerDrawing.ts`，不是另一套 SVG 仿制图。
 
 ## 启动
@@ -16,7 +16,7 @@ pnpm demo:markers
 
 ## 展示内容
 
-- 6 条合成数字波形，覆盖全部 21 种标识（含 9 种 I3C 语义徽章）。
+- 7 条合成数字波形，覆盖全部 26 种标识（含 14 种 I3C 语义徽章）。
 - 每个标识的 **1× 实际大小**和 **4× 放大**图鉴；点击卡片或波形上的标识查看说明。
 - 波形时间缩放、平移、视图复位；标识默认保持实际大小，也可选择演示放大。
 - 深色 / 浅色主题、图鉴普通标识的通道颜色调整。
@@ -50,6 +50,11 @@ pnpm demo:markers
 | `i3c_hdr_exit` | `Stop` (I3C `hdr_exit`) | 圆角徽章 `HX`（结束色） |
 | `i3c_target_reset` | `ErrorX` (I3C `target_reset`) | 圆角徽章 `RST`（错误色） |
 | `i3c_parity_error` | `ErrorDot` (I3C `data`/`ccc`) | 圆角徽章 `PAR`（错误色） |
+| `i3c_tbit_0` | `Zero` (I3C SDR Write/`ccc`) | 圆角徽章 `T0`（通道色，低优先级） |
+| `i3c_tbit_1` | `One` (I3C SDR Write/`ccc`) | 圆角徽章 `T1`（通道色，低优先级） |
+| `i3c_tbit_continue` | `Dot` (I3C SDR Read/`ibi_payload`) | 圆角徽章 `T:C`（开始色，低优先级） |
+| `i3c_tbit_end` | `Square` (I3C SDR Read/`ibi_payload`) | 圆角徽章 `T:E`（警告/结束色，低优先级） |
+| `i3c_tbit_abort` | `X` (I3C SDR Read/`ibi_payload`) | 圆角徽章 `T:A`（警告/结束色，低优先级） |
 
 颜色、字体和尺寸来自当前 SigPilot 绘制实现，不宣称与 Saleae SVG 像素完全一致。
 
@@ -98,7 +103,7 @@ const protocol_markers: AnalyzerProtocolMarker[] = kinds.map((kind, index) => ({
 // 放入对应通道的 track；这段代码不是新的应用数据注入 API。
 ```
 
-普通 `X` 不等于错误：SWD 可用它表示 turnaround。I3C C++ 解码器仍保留 Saleae SDK 12 种基础枚举输出以维持兼容性；SigPilot 解码管线会结合 FrameV2 语义自动将其升级为 9 种专属 I3C 语义徽章，在波形上直接区分 `Sr`、`IBI`、`IBI×`、`HJ`、`HDR`、`HR`、`HX`、`RST`、`PAR`。
+普通 `X` 不等于错误：SWD 可用它表示 turnaround。I3C C++ 解码器仍保留 Saleae SDK 12 种基础枚举输出以维持兼容性；SigPilot 解码管线会结合 FrameV2 语义自动将其升级为 14 种专属 I3C 语义徽章，在波形上直接区分 `Sr`、`IBI`、`IBI×`、`HJ`、`HDR`、`HR`、`HX`、`RST`、`PAR` 以及低优先级第 9 位 T-bit 徽章 `T0`、`T1`、`T:C`、`T:E`、`T:A`。
 
 ## 检查和构建
 

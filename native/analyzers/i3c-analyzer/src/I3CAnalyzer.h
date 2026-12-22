@@ -44,10 +44,10 @@ class I3CAnalyzer : public Analyzer2
         HDR_PARITY
     };
 
-    void ProcessBusEvent( U64 sample, BitState scl, BitState sda, bool scl_rising, bool scl_falling,
-                          bool start, bool stop );
+    void ProcessBusEvent( U64 sample, BitState scl, BitState sda, BitState prev_sda,
+                          bool scl_rising, bool scl_falling, bool start, bool stop );
     void ProcessSdrRisingEdge( U64 sample, BitState sda );
-    void ProcessSdrFallingEdge( U64 sample, BitState sda );
+    void ProcessSdrFallingEdge( U64 sample, BitState sda, BitState prev_sda );
     void ProcessHdrEdge( U64 sample, BitState sda );
 
     void EmitStart( U64 sample, bool repeated );
@@ -91,6 +91,7 @@ class I3CAnalyzer : public Analyzer2
     bool mPendingSdrBitHigh;
     U64 mPendingSdrBitSample;
     bool mTbitRisingSeen;
+    U64 mTbitRisingSample;
     bool mFirstByte;
     bool mReadTransfer;
     U8 mCurrentAddress;

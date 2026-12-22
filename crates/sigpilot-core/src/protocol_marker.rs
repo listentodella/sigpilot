@@ -25,6 +25,11 @@ pub enum ProtocolMarkerKind {
     I3cHdrExit,
     I3cTargetReset,
     I3cParityError,
+    I3cTbit0,
+    I3cTbit1,
+    I3cTbitContinue,
+    I3cTbitEnd,
+    I3cTbitAbort,
     // Box the String itself so the common enum occupies two machine words.
     Custom(Box<String>),
 }
@@ -53,6 +58,11 @@ impl ProtocolMarkerKind {
             Self::I3cHdrExit => "i3c_hdr_exit",
             Self::I3cTargetReset => "i3c_target_reset",
             Self::I3cParityError => "i3c_parity_error",
+            Self::I3cTbit0 => "i3c_tbit_0",
+            Self::I3cTbit1 => "i3c_tbit_1",
+            Self::I3cTbitContinue => "i3c_tbit_continue",
+            Self::I3cTbitEnd => "i3c_tbit_end",
+            Self::I3cTbitAbort => "i3c_tbit_abort",
             Self::Custom(value) => value,
         }
     }
@@ -89,6 +99,11 @@ impl From<&str> for ProtocolMarkerKind {
             "i3c_hdr_exit" => Self::I3cHdrExit,
             "i3c_target_reset" => Self::I3cTargetReset,
             "i3c_parity_error" => Self::I3cParityError,
+            "i3c_tbit_0" => Self::I3cTbit0,
+            "i3c_tbit_1" => Self::I3cTbit1,
+            "i3c_tbit_continue" => Self::I3cTbitContinue,
+            "i3c_tbit_end" => Self::I3cTbitEnd,
+            "i3c_tbit_abort" => Self::I3cTbitAbort,
             _ => Self::Custom(Box::new(value.to_owned())),
         }
     }
@@ -176,6 +191,11 @@ mod tests {
             "i3c_hdr_exit",
             "i3c_target_reset",
             "i3c_parity_error",
+            "i3c_tbit_0",
+            "i3c_tbit_1",
+            "i3c_tbit_continue",
+            "i3c_tbit_end",
+            "i3c_tbit_abort",
             "plugin-specific",
         ] {
             let encoded = serde_json::to_string(name).unwrap();

@@ -39,6 +39,7 @@ I3CAnalyzer::I3CAnalyzer()
       mPendingSdrBitHigh( false ),
       mPendingSdrBitSample( 0 ),
       mTbitRisingSeen( false ),
+      mTbitRisingSample( 0 ),
       mFirstByte( true ),
       mReadTransfer( false ),
       mCurrentAddress( 0 ),
@@ -153,7 +154,7 @@ void I3CAnalyzer::WorkerThread()
         const bool start = !scl_rising && !scl_falling && scl == BIT_HIGH && sda_falling;
         const bool stop = !scl_rising && !scl_falling && scl == BIT_HIGH && sda_rising;
         if( !special_condition )
-            ProcessBusEvent( sample, scl, sda, scl_rising, scl_falling, start, stop );
+            ProcessBusEvent( sample, scl, sda, old_sda, scl_rising, scl_falling, start, stop );
 
         old_scl = scl;
         old_sda = sda;
@@ -187,8 +188,8 @@ void I3CAnalyzer::AdvancePastSpikes( AnalyzerChannelData* channel, U32 min_sampl
     }
 }
 
-void I3CAnalyzer::ProcessBusEvent( U64 sample, BitState /*scl*/, BitState sda, bool scl_rising,
-                                   bool scl_falling, bool start, bool stop )
+void I3CAnalyzer::ProcessBusEvent( U64 sample, BitState /*scl*/, BitState sda, BitState prev_sda,
+                                   bool scl_rising, bool scl_falling, bool start, bool stop )
 {
     if( mMode == MODE_HDR_DDR )
     {
@@ -221,7 +222,7 @@ void I3CAnalyzer::ProcessBusEvent( U64 sample, BitState /*scl*/, BitState sda, b
     if( scl_rising )
         ProcessSdrRisingEdge( sample, sda );
     else if( scl_falling )
-        ProcessSdrFallingEdge( sample, sda );
+        ProcessSdrFallingEdge( sample, sda, prev_sda );
 }
 
 void I3CAnalyzer::ProcessSdrRisingEdge( U64 sample, BitState sda )
@@ -243,6 +244,7 @@ void I3CAnalyzer::ProcessSdrRisingEdge( U64 sample, BitState sda )
     {
         mAckRisingHigh = sda == BIT_HIGH;
         mTbitRisingSeen = true;
+        mTbitRisingSample = sample;
         return;
     }
 
@@ -255,7 +257,7 @@ void I3CAnalyzer::ProcessSdrRisingEdge( U64 sample, BitState sda )
     mPendingSdrBitSample = sample;
 }
 
-void I3CAnalyzer::ProcessSdrFallingEdge( U64 sample, BitState sda )
+void I3CAnalyzer::ProcessSdrFallingEdge( U64 sample, BitState /*sda*/, BitState prev_sda )
 {
     mResults->AddMarker( sample, AnalyzerResults::DownArrow, mSettings->mSclChannel );
 
@@ -281,7 +283,13 @@ void I3CAnalyzer::ProcessSdrFallingEdge( U64 sample, BitState sda )
 
     if( mSdrState == SDR_TBIT && mTbitRisingSeen )
     {
-        mAckFallingHigh = sda == BIT_HIGH;
+        // Use the pre-edge SDA level: in push-pull SDR reads, the target
+        // immediately drives the next byte's MSB on the 9th SCL falling edge,
+        // so at high bus speeds (e.g., 4-12.5 MHz @ 100 MS/s) SDA can change
+        // on the exact same sample as SCL falling. Sampling prev_sda reflects
+        // whether SDA stayed HIGH through the SCL HIGH period rather than
+        // misreading the next byte's MSB=0 as a Controller Abort.
+        mAckFallingHigh = prev_sda == BIT_HIGH;
         EmitSdrByte( sample );
     }
 }
@@ -452,6 +460,9 @@ void I3CAnalyzer::EmitSdrByte( U64 sample )
                    ( mAckFallingHigh ? I3C_FLAG_TBIT_FALLING_HIGH : 0 );
     FrameV2 frame_v2;
     const char* frame_type = "data";
+    const U64 tbit_sample =
+        ( mTbitRisingSeen && mTbitRisingSample >= mSdrByteStart && mTbitRisingSample <= sample ) ? mTbitRisingSample
+                                                                                                 : sample;
 
     if( address )
     {
@@ -566,7 +577,13 @@ void I3CAnalyzer::EmitSdrByte( U64 sample )
             if( !ccc_parity_ok )
             {
                 frame.mFlags |= I3C_FLAG_PARITY_ERROR | DISPLAY_AS_ERROR_FLAG;
-                mResults->AddMarker( sample, AnalyzerResults::ErrorDot, mSettings->mSdaChannel );
+                mResults->AddMarker( tbit_sample, AnalyzerResults::ErrorDot, mSettings->mSdaChannel );
+            }
+            else
+            {
+                mResults->AddMarker( tbit_sample,
+                                     mAckRisingHigh ? AnalyzerResults::One : AnalyzerResults::Zero,
+                                     mSettings->mSdaChannel );
             }
 
             // A code Table 16 does not name, or an HDR mode this analyzer cannot
@@ -628,8 +645,26 @@ void I3CAnalyzer::EmitSdrByte( U64 sample )
                 if( !parity_ok )
                 {
                     frame.mFlags |= I3C_FLAG_PARITY_ERROR | DISPLAY_AS_ERROR_FLAG;
-                    mResults->AddMarker( sample, AnalyzerResults::ErrorDot, mSettings->mSdaChannel );
+                    mResults->AddMarker( tbit_sample, AnalyzerResults::ErrorDot, mSettings->mSdaChannel );
                 }
+                else
+                {
+                    mResults->AddMarker( tbit_sample,
+                                         mAckRisingHigh ? AnalyzerResults::One : AnalyzerResults::Zero,
+                                         mSettings->mSdaChannel );
+                }
+            }
+            else
+            {
+                // MIPI I3C Basic v1.2 §5.1.2.3.4: During SDR Read / IBI payload,
+                // the 9th bit (T-bit) is driven by the Target:
+                // - Rising HIGH + Falling HIGH -> Target Continue (more data)
+                // - Rising HIGH + Falling LOW  -> Controller Abort (Sr)
+                // - Rising LOW                 -> Target End-of-Data
+                AnalyzerResults::MarkerType tbit_marker = AnalyzerResults::Square;
+                if( mAckRisingHigh )
+                    tbit_marker = mAckFallingHigh ? AnalyzerResults::Dot : AnalyzerResults::X;
+                mResults->AddMarker( tbit_sample, tbit_marker, mSettings->mSdaChannel );
             }
         }
         frame_v2.AddBoolean( "read", mReadTransfer );
@@ -772,6 +807,7 @@ void I3CAnalyzer::ResetSdrByte()
     mPendingSdrBitHigh = false;
     mPendingSdrBitSample = 0;
     mTbitRisingSeen = false;
+    mTbitRisingSample = 0;
     mSdrState = SDR_DATA;
     mSdrByteStart = 0;
     mAckRisingHigh = false;

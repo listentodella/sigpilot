@@ -25,6 +25,11 @@ export const PROTOCOL_MARKER_BADGES: Partial<
   i3c_hdr_exit: { label: "HX", width: 18, tone: "stop" },
   i3c_target_reset: { label: "RST", width: 22, tone: "error" },
   i3c_parity_error: { label: "PAR", width: 22, tone: "error" },
+  i3c_tbit_0: { label: "T0", width: 17, tone: "channel" },
+  i3c_tbit_1: { label: "T1", width: 17, tone: "channel" },
+  i3c_tbit_continue: { label: "T:C", width: 20, tone: "start" },
+  i3c_tbit_end: { label: "T:E", width: 19, tone: "stop" },
+  i3c_tbit_abort: { label: "T:A", width: 20, tone: "stop" },
 };
 
 export function protocolMarkerAccentColor(

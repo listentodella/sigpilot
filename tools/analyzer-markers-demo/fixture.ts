@@ -118,6 +118,31 @@ export const MARKER_DESCRIPTIONS: Record<MarkerKind, MarkerDescription> = {
     description: "22 × 13 像素圆角徽章，内部绘制 PAR，使用主题中的错误颜色。",
     note: "对应 I3C SDR 写数据或 CCC 第 9 位奇校验错误，不再与普通错误圆点混淆。",
   },
+  i3c_tbit_0: {
+    sdk: "Zero", label: "T0", source: "i3c", title: "I3C SDR Write T-bit = 0",
+    description: "17 × 13 像素圆角徽章，内部绘制 T0，使用通道颜色。",
+    note: "对应 I3C SDR 写数据或 CCC 第 9 位奇校验通过且 T-bit 为低电平（0）；缩小视图时自动隐藏，放大时清晰可见。",
+  },
+  i3c_tbit_1: {
+    sdk: "One", label: "T1", source: "i3c", title: "I3C SDR Write T-bit = 1",
+    description: "17 × 13 像素圆角徽章，内部绘制 T1，使用通道颜色。",
+    note: "对应 I3C SDR 写数据或 CCC 第 9 位奇校验通过且 T-bit 为高电平（1）；缩小视图时自动隐藏，放大时清晰可见。",
+  },
+  i3c_tbit_continue: {
+    sdk: "Dot", label: "T:C", source: "i3c", title: "I3C SDR Read T-bit Continue",
+    description: "20 × 13 像素圆角徽章，内部绘制 T:C，使用主题中的开始颜色。",
+    note: "对应 I3C SDR 读数据或 IBI 负载第 9 位 T-bit：Target 在 SCL 上升沿与下降沿均保持高电平，表示还有后续字节。",
+  },
+  i3c_tbit_end: {
+    sdk: "Square", label: "T:E", source: "i3c", title: "I3C SDR Read T-bit End-of-Data",
+    description: "19 × 13 像素圆角徽章，内部绘制 T:E，使用主题中的警告/结束颜色。",
+    note: "对应 I3C SDR 读数据或 IBI 负载第 9 位 T-bit：Target 在 SCL 上升沿将 SDA 拉低，表示主动结束本次读传输。",
+  },
+  i3c_tbit_abort: {
+    sdk: "X", label: "T:A", source: "i3c", title: "I3C SDR Read T-bit Controller Abort",
+    description: "20 × 13 像素圆角徽章，内部绘制 T:A，使用主题中的警告/结束颜色。",
+    note: "对应 I3C SDR 读数据或 IBI 负载第 9 位 T-bit：Target 在上升沿驱动高电平，但 Controller 在 SCL 高电平期间拉低 SDA 发起 Sr 中止读取。",
+  },
 };
 
 export const MARKER_KINDS = Object.keys(MARKER_DESCRIPTIONS) as MarkerKind[];
@@ -182,6 +207,17 @@ export function createMarkerDemoLanes(): MarkerDemoLane[] {
         { sample: 460, kind: "i3c_hdr_restart" },
         { sample: 760, kind: "i3c_hdr_exit" },
         { sample: 1_020, kind: "i3c_target_reset" },
+      ],
+    },
+    {
+      title: "I3C SDR T-bit", channel: 4, initialHigh: false,
+      edges: [80, 260, 440, 620, 800, 980, 1_120],
+      markers: [
+        { sample: 160, kind: "i3c_tbit_0" },
+        { sample: 380, kind: "i3c_tbit_1" },
+        { sample: 600, kind: "i3c_tbit_continue" },
+        { sample: 820, kind: "i3c_tbit_end" },
+        { sample: 1_040, kind: "i3c_tbit_abort" },
       ],
     },
   ];

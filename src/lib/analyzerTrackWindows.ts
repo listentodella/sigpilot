@@ -54,6 +54,11 @@ const LOCAL_ANALYZER_PROTOCOL_MARKER_KINDS = new Set<AnalyzerProtocolMarker["kin
   "i3c_hdr_exit",
   "i3c_target_reset",
   "i3c_parity_error",
+  "i3c_tbit_0",
+  "i3c_tbit_1",
+  "i3c_tbit_continue",
+  "i3c_tbit_end",
+  "i3c_tbit_abort",
 ]);
 
 interface AnalyzerTrackFrameIndex {

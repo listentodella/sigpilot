@@ -12,8 +12,8 @@
       <header class="page-header">
         <div>
           <div class="eyebrow">SIGPILOT <span>/</span> DECODER TOOLKIT</div>
-          <h1>协议标识图鉴<span class="count">21</span></h1>
-          <p>涵盖 12 种 Saleae SDK 通用标识与 9 种 I3C 语义扩展标识。直接复用应用的 Canvas 绘制函数。</p>
+          <h1>协议标识图鉴<span class="count">26</span></h1>
+          <p>涵盖 12 种 Saleae SDK 通用标识与 14 种 I3C 语义扩展标识（含 5 种 SDR T-bit 徽章）。直接复用应用的 Canvas 绘制函数。</p>
         </div>
         <div class="status-badge"><span></span>合成波形 · 无需硬件</div>
       </header>
@@ -22,7 +22,7 @@
         <div class="panel-heading">
           <div>
             <h2 id="waveform-heading">在波形上查看</h2>
-            <p>1 MS/s · 1,200 个采样点 · 6 个展示通道</p>
+            <p>1 MS/s · 1,200 个采样点 · 7 个展示通道</p>
           </div>
           <div class="controls">
             <label>主题
@@ -43,7 +43,7 @@
           </div>
         </div>
         <div id="waveform-host" class="waveform-host">
-          <canvas id="waveform" role="img" aria-label="包含全部 21 种协议标识的合成数字波形">请使用支持 Canvas 的浏览器；下方图鉴也提供每种标识的文字说明。</canvas>
+          <canvas id="waveform" role="img" aria-label="包含全部 26 种协议标识的合成数字波形">请使用支持 Canvas 的浏览器；下方图鉴也提供每种标识的文字说明。</canvas>
           <div id="waveform-targets" class="waveform-targets"></div>
         </div>
         <div class="viewport-controls">
@@ -81,7 +81,7 @@
 
       <aside class="info-note">
         <strong>Saleae SDK 兼容 + SigPilot 语义扩展。</strong>
-        I3C C++ 解码器仍输出标准 Saleae SDK 12 种基础标识以保持插件兼容；SigPilot 解码管线会结合 FrameV2 语义自动升级为 9 种专属 I3C 徽章（<code>Sr / IBI / IBI× / HJ / HDR / HR / HX / RST / PAR</code>），避免与通用方块、叉号或比特 <code>1/0</code> 混淆。
+        I3C C++ 解码器仍输出标准 Saleae SDK 12 种基础标识以保持插件兼容；SigPilot 解码管线会结合 FrameV2 语义自动升级为 14 种专属 I3C 徽章（高优先级事件 <code>Sr / IBI / IBI× / HJ / HDR / HR / HX / RST / PAR</code> 与低优先级第 9 位 T-bit <code>T0 / T1 / T:C / T:E / T:A</code>），避免与通用方块、叉号或比特 <code>1/0</code> 混淆。
       </aside>
       <footer>Canvas 2D · 共享模块 <code>src/lib/analyzerMarkerDrawing.ts</code> · 不连接设备，不执行协议解码</footer>
     </main>
