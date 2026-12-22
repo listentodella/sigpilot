@@ -40,9 +40,9 @@ pub use capture::{
 };
 pub use decode::{
     decode_analyzer, decode_i2c, decode_spi, decode_uart, AnalyzerDecodeSettings,
-    DecodedChannelValue, DecodedFrame, DecodedProtocolMarker, I2cDecodeSettings,
-    NativeDecodeSettings, NativeOptionValue, SpiDecodeSettings, UartDecodeSettings, UartParity,
-    UartStopBits,
+    DecodedChannelValue, DecodedFrame, DecodedFrameField, DecodedFrameRichDetail,
+    DecodedProtocolMarker, I2cDecodeSettings, NativeDecodeSettings, NativeOptionValue,
+    SpiDecodeSettings, UartDecodeSettings, UartParity, UartStopBits,
 };
 pub use decoder_backend::{
     specialize_protocol_markers, DecoderAnnotation, DecoderAnnotationKind, DecoderBackend,

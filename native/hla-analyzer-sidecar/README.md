@@ -67,6 +67,45 @@ on inspect/start. Missing referenced fields are errors. Null renders empty,
 bools lowercase, other values via Python str. No HTML escaping is performed.
 Only absent formats fall back to the frame type; an empty format stays empty.
 
+## SigPilot rich presentation extensions (Saleae-compatible)
+
+All rich presentation fields are strictly optional and ignored by Saleae Logic 2,
+so one extension file runs identically in both environments while unlocking
+structured cards in SigPilot's hover popover, pinned card and right-hand detail
+panel:
+
+- `result_types[type]["detail_markdown"]`: optional Safe Markdown template using
+  the same `{{type}}` / `{{data.field}}` syntax as `format`.
+- `result_types[type]["severity"]`: optional default severity level
+  (`"info"`, `"success"`, `"warning"`, `"error"`). Propagates to waveform pills
+  and MultiBubble clusters (`error > warning > success > info`).
+- Per-frame dynamic overrides in `frame.data`:
+  - `_markdown` (or `_detail_markdown`): overrides `detail_markdown` for that frame.
+  - `_severity`: overrides `severity` for that frame.
+  - Keys prefixed with `_` are excluded from the UI's structured key-value field grid.
+
+Supported Safe Markdown subset (raw HTML is never executed and renders literally):
+headings (`#`–`####`), paragraphs, `**bold**`, `*italic*`, `~~strike~~`,
+`` `inline code` ``, fenced code blocks, unordered/ordered lists, GFM tables,
+horizontal rules (`---`), blockquotes, and callouts (`> [!NOTE]`, `> [!TIP]`,
+`> [!WARNING]`, `> [!ERROR]` / `> [!CAUTION]`).
+
+```python
+result_types = {
+    "calibration": {
+        "format": "Calibration Commit · CRC {{data.crc}}",
+        "severity": "success",
+        "detail_markdown": (
+            "### Calibration Commit (NVM)\n"
+            "| Axis | Gyro Bias | Accel Offset |\n"
+            "| --- | ---: | ---: |\n"
+            "| X | `{{data.gx}}` dps | `{{data.ax}}` mg |\n"
+            "> [!TIP] Active Bank `#{{data.bank}}` verified (`{{data.crc}}`)"
+        ),
+    }
+}
+```
+
 ## Trust boundary and limitations
 
 **This is not a sandbox. Run only trusted extensions.** The process has the

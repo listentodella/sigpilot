@@ -93,6 +93,14 @@ def encode_value(value):
 
 
 TOKEN = re.compile(r'{{\s*(type|data\.[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*)\s*}}')
+VALID_SEVERITIES = frozenset(('info', 'success', 'warning', 'error'))
+
+
+def normalize_severity(value):
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized if normalized in VALID_SEVERITIES else None
 
 
 def validate_template(template):
@@ -114,10 +122,24 @@ def templates_for(result_types):
     return templates
 
 
-def render(frame, templates):
-    if frame.type not in templates:
-        return frame.type
+def rich_specs_for(result_types):
+    object_value(result_types, 'result_types')
+    markdown_templates = {}
+    severities = {}
+    for name, spec in result_types.items():
+        object_value(spec, 'result type')
+        if 'detail_markdown' in spec and spec['detail_markdown'] is not None:
+            validate_template(spec['detail_markdown'])
+            markdown_templates[name] = spec['detail_markdown']
+        if 'severity' in spec and spec['severity'] is not None:
+            severity = normalize_severity(spec['severity'])
+            if severity is None:
+                raise ValueError(f'unsupported severity: {spec["severity"]!r}')
+            severities[name] = severity
+    return markdown_templates, severities
 
+
+def render_template(frame, template):
     def substitute(match):
         path = match.group(1)
         if path == 'type':
@@ -133,7 +155,33 @@ def render(frame, templates):
             return 'true' if value else 'false'
         return str(value)
 
-    return TOKEN.sub(substitute, templates[frame.type])
+    return TOKEN.sub(substitute, template)
+
+
+def render(frame, templates):
+    if frame.type not in templates:
+        return frame.type
+    return render_template(frame, templates[frame.type])
+
+
+def render_detail_markdown(frame, markdown_templates):
+    override = frame.data.get('_markdown')
+    if override is None:
+        override = frame.data.get('_detail_markdown')
+    if isinstance(override, str) and override.strip():
+        return override
+    template = markdown_templates.get(frame.type)
+    if template is None:
+        return None
+    rendered = render_template(frame, template)
+    return rendered if rendered.strip() else None
+
+
+def resolve_severity(frame, severities):
+    override = normalize_severity(frame.data.get('_severity'))
+    if override is not None:
+        return override
+    return severities.get(frame.type)
 
 
 def load_analyzer(request):
@@ -181,6 +229,7 @@ class Session:
         self.cls = load_analyzer(request)
         self.schemas = [descriptor.schema(name) for name, descriptor in settings_for(self.cls).items()]
         self.templates = templates_for(self.cls.result_types)
+        self.markdown_templates, self.severities = rich_specs_for(self.cls.result_types)
         descriptors = settings_for(self.cls)
         if settings.keys() - descriptors.keys():
             raise ValueError('unknown settings')
@@ -189,6 +238,7 @@ class Session:
         self.instance = configured_instance(self.cls, settings) if request['op'] == 'start' else None
         if self.instance is not None:
             self.templates = templates_for(self.instance.result_types)
+            self.markdown_templates, self.severities = rich_specs_for(self.instance.result_types)
 
     def sample(self, time):
         if not isinstance(time, GraphTime):
@@ -227,8 +277,15 @@ class Session:
                 tagged = {k: encode_value(v) for k, v in object_value(item.data, 'output data').items()}
                 if any(not isinstance(k, str) for k in tagged):
                     raise ValueError('output data keys must be strings')
-                output.append({'type': item.type, 'start_sample': first, 'end_sample': last,
-                               'data': tagged, 'text': render(item, self.templates)})
+                entry = {'type': item.type, 'start_sample': first, 'end_sample': last,
+                         'data': tagged, 'text': render(item, self.templates)}
+                detail_markdown = render_detail_markdown(item, self.markdown_templates)
+                if detail_markdown is not None:
+                    entry['detail_markdown'] = detail_markdown
+                severity = resolve_severity(item, self.severities)
+                if severity is not None:
+                    entry['severity'] = severity
+                output.append(entry)
         return {'frames': output}
 
 

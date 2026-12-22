@@ -208,6 +208,61 @@ pub struct DecodedProtocolMarker {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DecodedFrameField {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct DecodedFrameRichDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<DecodedFrameField>,
+}
+
+impl DecodedFrameRichDetail {
+    pub fn is_empty(&self) -> bool {
+        self.markdown.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.severity.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.fields.is_empty()
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(self.markdown.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.severity.as_ref().map_or(0, String::capacity))
+            .saturating_add(
+                self.fields
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<DecodedFrameField>()),
+            );
+        for field in &self.fields {
+            bytes = bytes
+                .saturating_add(field.name.capacity())
+                .saturating_add(field.value.capacity());
+        }
+        bytes
+    }
+
+    pub fn compact_storage(&mut self) {
+        if let Some(markdown) = &mut self.markdown {
+            markdown.shrink_to_fit();
+        }
+        if let Some(severity) = &mut self.severity {
+            severity.shrink_to_fit();
+        }
+        for field in &mut self.fields {
+            field.name.shrink_to_fit();
+            field.value.shrink_to_fit();
+        }
+        self.fields.shrink_to_fit();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DecodedFrame {
     pub frame_id: u64,
     pub start_sample: u64,
@@ -218,6 +273,8 @@ pub struct DecodedFrame {
     pub channel_values: Vec<DecodedChannelValue>,
     #[serde(default)]
     pub protocol_markers: Vec<DecodedProtocolMarker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich_detail: Option<Box<DecodedFrameRichDetail>>,
 }
 
 impl DecodedFrame {
@@ -254,6 +311,9 @@ impl DecodedFrame {
         for marker in &self.protocol_markers {
             bytes = bytes.saturating_add(marker.kind.allocated_bytes());
         }
+        if let Some(rich) = &self.rich_detail {
+            bytes = bytes.saturating_add(rich.allocated_bytes());
+        }
         bytes
     }
 
@@ -269,6 +329,13 @@ impl DecodedFrame {
         }
         self.channel_values.shrink_to_fit();
         self.protocol_markers.shrink_to_fit();
+        if let Some(rich) = &mut self.rich_detail {
+            if rich.is_empty() {
+                self.rich_detail = None;
+            } else {
+                rich.compact_storage();
+            }
+        }
     }
 }
 
@@ -401,6 +468,7 @@ pub fn decode_uart(
                         value: u64::from(value),
                     }],
                     protocol_markers: Vec::new(),
+                    rich_detail: None,
                 });
                 sample += ((bit_period * 9.0).floor() as u64).max(1);
                 continue;
@@ -505,6 +573,7 @@ pub fn decode_i2c(
                         value: u64::from(byte),
                     }],
                     protocol_markers: Vec::new(),
+                    rich_detail: None,
                 });
                 byte = 0;
                 bit_count = 0;
@@ -651,6 +720,7 @@ pub fn decode_spi(
                     value: settings.mosi_channel.map_or(miso_value, |_| mosi_value),
                     channel_values,
                     protocol_markers: Vec::new(),
+                    rich_detail: None,
                 });
                 bit_count = 0;
                 mosi_value = 0;

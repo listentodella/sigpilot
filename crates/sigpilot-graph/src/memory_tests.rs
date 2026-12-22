@@ -20,6 +20,7 @@ fn frame() -> DecodedFrame {
             sample: 2,
             kind: "plugin-marker".into(),
         }],
+        rich_detail: None,
     }
 }
 

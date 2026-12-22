@@ -11,6 +11,11 @@ import {
   type AnalyzerFrameDetailNeighbors,
 } from "../lib/analyzerFrameDetail";
 import type { DecodedFrame } from "../lib/api";
+import {
+  AnalyzerStructuredFields,
+  SafeMarkdownView,
+  severityDisplayLabel,
+} from "./SafeMarkdownView";
 
 /**
  * Read-only panel for the selected analyzer frame. The bubbles on the waveform
@@ -48,6 +53,10 @@ export function AnalyzerFrameDetail({
   if (!detail) return null;
 
   const frame = detail.frame;
+  const richDetail = frame.rich_detail;
+  const richMarkdown = richDetail?.markdown?.trim() ? richDetail.markdown : null;
+  const richSeverity = richDetail?.severity;
+  const richFields = richDetail?.fields ?? [];
   const glitchHint = i3cGlitchMitigationHintForFrame(analyzer, frame);
   const detailKey = analyzerFrameDetailKey(detail.analyzerId, detail.frameIndex);
   const copied = copiedKey === detailKey;
@@ -69,7 +78,7 @@ export function AnalyzerFrameDetail({
 
   const copyFrameText = () => {
     void navigator.clipboard
-      ?.writeText(frame.label)
+      ?.writeText(richMarkdown ?? frame.label)
       .then(() => {
         setCopiedKey(detailKey);
         if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
@@ -87,19 +96,17 @@ export function AnalyzerFrameDetail({
     <div
       aria-label={t("frameDetail")}
       className="analyzerFrameDetail"
+      data-severity={richSeverity}
       style={{ "--analyzer-color": analyzer?.color ?? "var(--border-20)" } as CSSProperties}
     >
       <div className="analyzerFrameDetailHeader">
-        <span className="decodeAnalyzerDot" title={analyzerName} />
-        <span className="analyzerFrameDetailName" title={analyzerName}>
-          {analyzerName}
-        </span>
-        <span className="analyzerFrameDetailNumber">#{detail.frameNumber}</span>
-        {frame.frame_type ? (
-          <span className="analyzerFrameDetailType" title={frame.frame_type}>
-            {frame.frame_type}
+        <div className="analyzerFrameDetailIdentity">
+          <span className="decodeAnalyzerDot" title={analyzerName} />
+          <span className="analyzerFrameDetailName" title={analyzerName}>
+            {analyzerName}
           </span>
-        ) : null}
+          <span className="analyzerFrameDetailNumber">#{detail.frameNumber}</span>
+        </div>
         <div className="analyzerFrameDetailActions">
           <button
             aria-label={copied ? t("copied") : t("copyFrameText")}
@@ -140,6 +147,20 @@ export function AnalyzerFrameDetail({
             <Table2 size={12} />
           </button>
         </div>
+        {richSeverity || frame.frame_type ? (
+          <div className="analyzerFrameDetailBadges">
+            {richSeverity ? (
+              <span className={`analyzerSeverityChip severity-${richSeverity}`}>
+                {severityDisplayLabel(richSeverity)}
+              </span>
+            ) : null}
+            {frame.frame_type ? (
+              <span className="analyzerFrameDetailType" title={frame.frame_type}>
+                {frame.frame_type}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="analyzerFrameDetailMeta">
         <span className="analyzerFrameDetailMetaItem">
@@ -159,7 +180,16 @@ export function AnalyzerFrameDetail({
           <span className="analyzerFrameDetailMetaValue">{frame.start_sample}</span>
         </span>
       </div>
-      <div className="analyzerFrameDetailText">{frame.label}</div>
+      {richMarkdown ? (
+        <div className="analyzerFrameDetailText rich">
+          <SafeMarkdownView markdown={richMarkdown} />
+        </div>
+      ) : (
+        <div className="analyzerFrameDetailText">{frame.label}</div>
+      )}
+      {richFields.length > 0 ? (
+        <AnalyzerStructuredFields defaultOpen={!richMarkdown} fields={richFields} />
+      ) : null}
       {glitchHint ? (
         <div className="analyzerFrameDetailHint" role="note">
           <AlertTriangle size={13} className="analyzerFrameDetailHintIcon" />

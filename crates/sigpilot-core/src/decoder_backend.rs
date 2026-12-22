@@ -132,6 +132,10 @@ pub struct DecoderOutputFrame {
     pub fields: Vec<DecoderField>,
     pub channel_values: Vec<DecodedChannelValue>,
     pub markers: Vec<DecoderMarker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1114,6 +1118,8 @@ impl SaleaeBinaryDecoderOutput {
                 fields: Vec::new(),
                 channel_values,
                 markers: Vec::new(),
+                detail_markdown: None,
+                severity: None,
             });
         }
 
@@ -1367,6 +1373,8 @@ impl SaleaeCompactFrame {
                     kind: marker.3,
                 })
                 .collect(),
+            detail_markdown: None,
+            severity: None,
         })
     }
 }
@@ -1386,6 +1394,8 @@ impl SaleaeCompactFrameV2 {
                 .map(SaleaeCompactChannelValueV2::into_channel_value)
                 .collect(),
             markers: Vec::new(),
+            detail_markdown: None,
+            severity: None,
         })
     }
 }
@@ -1405,6 +1415,8 @@ impl SaleaeCompactFrameV3 {
                 .map(|value| value.into_channel_value(roles))
                 .collect::<Result<Vec<_>>>()?,
             markers: Vec::new(),
+            detail_markdown: None,
+            severity: None,
         })
     }
 }
@@ -1424,6 +1436,8 @@ impl SaleaeCompactFrameV4 {
                 .map(|value| value.into_channel_value(roles, strings))
                 .collect::<Result<Vec<_>>>()?,
             markers: Vec::new(),
+            detail_markdown: None,
+            severity: None,
         })
     }
 }
@@ -4901,6 +4915,12 @@ impl DecoderOutput {
                 .first()
                 .map(|value| value.value)
                 .unwrap_or(0);
+            let rich_detail = build_decoded_frame_rich_detail(
+                &protocol,
+                frame.detail_markdown,
+                frame.severity,
+                &frame.fields,
+            );
             let frame_type = frame.row;
             frames.push(crate::decode::DecodedFrame {
                 frame_id: frame.frame_id,
@@ -4911,6 +4931,7 @@ impl DecoderOutput {
                 value,
                 channel_values: frame.channel_values,
                 protocol_markers: Vec::new(),
+                rich_detail,
             });
         }
         normalize_protocol_markers(&mut markers);
@@ -4918,6 +4939,62 @@ impl DecoderOutput {
         specialize_protocol_markers(&protocol, &mut frames);
         for frame in &mut frames { frame.compact_storage(); }
         frames
+    }
+}
+
+fn format_decoder_field_value(value: &DecoderFieldValue) -> String {
+    match value {
+        DecoderFieldValue::Text(v) => v.clone(),
+        DecoderFieldValue::Unsigned(v) => v.to_string(),
+        DecoderFieldValue::Signed(v) => v.to_string(),
+        DecoderFieldValue::Boolean(v) => if *v { "true".into() } else { "false".into() },
+        DecoderFieldValue::Bytes(bytes) => {
+            if bytes.is_empty() {
+                "[]".into()
+            } else {
+                bytes
+                    .iter()
+                    .map(|byte| format!("0x{byte:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        }
+    }
+}
+
+fn build_decoded_frame_rich_detail(
+    protocol: &str,
+    detail_markdown: Option<String>,
+    severity: Option<String>,
+    fields: &[DecoderField],
+) -> Option<Box<crate::decode::DecodedFrameRichDetail>> {
+    let markdown = detail_markdown.filter(|s| !s.trim().is_empty());
+    let severity = severity
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "info" | "success" | "warning" | "error"));
+    let include_fields =
+        protocol.eq_ignore_ascii_case("hla") || markdown.is_some() || severity.is_some();
+    let rich_fields = if include_fields {
+        fields
+            .iter()
+            .filter(|field| !field.name.starts_with('_'))
+            .map(|field| crate::decode::DecodedFrameField {
+                name: field.name.clone(),
+                value: format_decoder_field_value(&field.value),
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let detail = crate::decode::DecodedFrameRichDetail {
+        markdown,
+        severity,
+        fields: rich_fields,
+    };
+    if detail.is_empty() {
+        None
+    } else {
+        Some(Box::new(detail))
     }
 }
 
@@ -5220,6 +5297,8 @@ impl DecoderBackend for LegacyRustDecoder {
                 fields: Vec::new(),
                 channel_values: frame.channel_values,
                 markers: Vec::new(),
+                detail_markdown: None,
+                severity: None,
             })
             .collect();
         let frame_count = frames.len();
@@ -5313,6 +5392,7 @@ mod tests {
                     kind: kind.into(),
                 })
                 .collect(),
+            rich_detail: None,
         };
         let mut frames = vec![
             make(0, 10, "start", vec![("start", 1), ("up_arrow", 0)]),
@@ -5507,6 +5587,7 @@ mod tests {
             value: frame_id,
             channel_values: Vec::new(),
             protocol_markers: Vec::new(),
+            rich_detail: None,
         }
     }
 
@@ -5540,7 +5621,46 @@ mod tests {
                 value,
             }],
             markers: Vec::new(),
+            detail_markdown: None,
+            severity: None,
         }
+    }
+
+    #[test]
+    fn hla_rich_detail_propagates_markdown_severity_and_non_internal_fields() {
+        let frames = DecoderOutput {
+            backend: DecoderBackendKind::SaleaeNative,
+            protocol: "HLA".into(),
+            frames: vec![DecoderOutputFrame {
+                frame_id: 0,
+                start_sample: 100,
+                end_sample: 200,
+                row: "calibration".into(),
+                texts: vec!["Calibration Commit".into()],
+                fields: vec![
+                    decoder_test_field("bank", DecoderFieldValue::Unsigned(2)),
+                    decoder_test_field("crc", DecoderFieldValue::Bytes(vec![0x9F, 0x2C])),
+                    decoder_test_field("_markdown", DecoderFieldValue::Text("hidden".into())),
+                    decoder_test_field("_severity", DecoderFieldValue::Text("warning".into())),
+                ],
+                channel_values: Vec::new(),
+                markers: Vec::new(),
+                detail_markdown: Some("### Calibration\n- Bank: `2`".into()),
+                severity: Some("WARNING".into()),
+            }],
+            diagnostics: Vec::new(),
+        }
+        .into_decoded_frames();
+
+        assert_eq!(frames.len(), 1);
+        let rich = frames[0].rich_detail.as_deref().expect("expected rich_detail");
+        assert_eq!(rich.markdown.as_deref(), Some("### Calibration\n- Bank: `2`"));
+        assert_eq!(rich.severity.as_deref(), Some("warning"));
+        assert_eq!(rich.fields.len(), 2);
+        assert_eq!(rich.fields[0].name, "bank");
+        assert_eq!(rich.fields[0].value, "2");
+        assert_eq!(rich.fields[1].name, "crc");
+        assert_eq!(rich.fields[1].value, "0x9F 0x2C");
     }
 
     #[test]

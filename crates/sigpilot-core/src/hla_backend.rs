@@ -100,6 +100,10 @@ pub struct HlaOutputFrame {
     #[serde(flatten)]
     pub frame: HlaInputFrame,
     pub text: String,
+    #[serde(default)]
+    pub detail_markdown: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
 }
 
 static CHILDREN: OnceLock<Mutex<HashMap<u64, Arc<Mutex<Child>>>>> = OnceLock::new();
@@ -500,6 +504,8 @@ impl HlaDecoder {
                     .collect(),
                 channel_values: vec![],
                 markers: vec![],
+                detail_markdown: out.detail_markdown,
+                severity: out.severity,
             })
             .collect();
         Ok(DecoderOutput { backend: DecoderBackendKind::SaleaeNative, protocol: "HLA".into(), frames,

@@ -335,6 +335,8 @@ pub struct AnalyzerBubble {
     pub end_sample: u64,
     pub display_text: Vec<String>,
     pub result_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -942,6 +944,7 @@ impl DigitalGraph {
                         value: u64::from(value),
                     }],
                     protocol_markers: Vec::new(),
+            rich_detail: None,
                 });
                 let skip_until = sample + (bit_period * 9.0).floor() as u64;
                 edge_index = channel.edges.partition_point(|edge| *edge < skip_until);
@@ -1065,6 +1068,7 @@ impl DigitalGraph {
                             value: u64::from(byte),
                         }],
                         protocol_markers: Vec::new(),
+            rich_detail: None,
                     });
                     byte = 0;
                     bit_count = 0;
@@ -1229,6 +1233,7 @@ impl DigitalGraph {
                     value: settings.mosi_channel.map_or(miso_value, |_| mosi_value),
                     channel_values,
                     protocol_markers: Vec::new(),
+            rich_detail: None,
                 });
                 bit_count = 0;
                 mosi_value = 0;
@@ -7346,25 +7351,13 @@ fn build_pixel_bubbles(
             if previous.bubble.display_text.len() < MAX_MULTI_BUBBLE_STRINGS {
                 previous.bubble.display_text.push(frame.label.to_string());
             }
+            previous.bubble.severity =
+                merge_bubble_severity(previous.bubble.severity.as_deref(), frame.severity);
             previous.last_frame_end_sample = frame.end_sample;
             previous.last_frame_width_px = frame_width_px;
         } else {
             accumulators.push(BubbleAccumulator {
-                bubble: AnalyzerBubble {
-                    bubble_type: AnalyzerBubbleType::SingleBubble,
-                    frame_id_interval: FrameIdInterval {
-                        begin: frame.frame_id,
-                        end: frame.frame_id.saturating_add(1),
-                    },
-                    start_sample: frame.start_sample,
-                    end_sample: frame.end_sample,
-                    display_text: if frame.texts.is_empty() {
-                        vec![frame.label.to_string()]
-                    } else {
-                        frame.texts.to_vec()
-                    },
-                    result_count: 1,
-                },
+                bubble: analyzer_bubble_for_display_frame(frame),
                 last_frame_end_sample: frame.end_sample,
                 last_frame_width_px: frame_width_px,
             });
@@ -7418,6 +7411,8 @@ fn build_pixel_bubbles_from_indices(
             if previous.bubble.display_text.len() < MAX_MULTI_BUBBLE_STRINGS {
                 previous.bubble.display_text.push(frame.label.to_string());
             }
+            previous.bubble.severity =
+                merge_bubble_severity(previous.bubble.severity.as_deref(), frame.severity);
             previous.last_frame_end_sample = frame.end_sample;
             previous.last_frame_width_px = frame_width_px;
         } else {
@@ -7432,6 +7427,24 @@ fn build_pixel_bubbles_from_indices(
         accumulators.into_iter().map(|item| item.bubble).collect(),
         width_px,
     )
+}
+
+fn severity_rank(severity: Option<&str>) -> u8 {
+    match severity {
+        Some("error") => 4,
+        Some("warning") => 3,
+        Some("success") => 2,
+        Some("info") => 1,
+        _ => 0,
+    }
+}
+
+fn merge_bubble_severity(current: Option<&str>, next: Option<&str>) -> Option<String> {
+    if severity_rank(next) > severity_rank(current) {
+        next.map(ToOwned::to_owned)
+    } else {
+        current.map(ToOwned::to_owned)
+    }
 }
 
 fn analyzer_bubble_for_display_frame(frame: DisplayFrame<'_>) -> AnalyzerBubble {
@@ -7449,6 +7462,7 @@ fn analyzer_bubble_for_display_frame(frame: DisplayFrame<'_>) -> AnalyzerBubble 
             frame.texts.to_vec()
         },
         result_count: 1,
+        severity: frame.severity.map(ToOwned::to_owned),
     }
 }
 
@@ -7474,6 +7488,9 @@ fn merge_bubbles(bubbles: &[AnalyzerBubble]) -> AnalyzerBubble {
         .flat_map(|bubble| bubble.display_text.iter().cloned())
         .take(MAX_MULTI_BUBBLE_STRINGS)
         .collect();
+    let severity = bubbles.iter().fold(None, |acc: Option<String>, bubble| {
+        merge_bubble_severity(acc.as_deref(), bubble.severity.as_deref())
+    });
     AnalyzerBubble {
         bubble_type: AnalyzerBubbleType::MultiBubble,
         frame_id_interval: FrameIdInterval {
@@ -7484,6 +7501,7 @@ fn merge_bubbles(bubbles: &[AnalyzerBubble]) -> AnalyzerBubble {
         end_sample: last.end_sample,
         display_text,
         result_count: bubbles.iter().map(|bubble| bubble.result_count).sum(),
+        severity,
     }
 }
 
@@ -7494,6 +7512,7 @@ struct DisplayFrame<'a> {
     end_sample: u64,
     label: &'a str,
     texts: &'a [String],
+    severity: Option<&'a str>,
 }
 
 fn display_frame_for_track<'a>(
@@ -7507,6 +7526,10 @@ fn display_frame_for_track<'a>(
         end_sample: frame.end_sample,
         label: &value.label,
         texts: &value.texts,
+        severity: frame
+            .rich_detail
+            .as_deref()
+            .and_then(|detail| detail.severity.as_deref()),
     })
 }
 
@@ -7522,6 +7545,10 @@ fn display_frame_for_indexed_track(
         end_sample: frame.end_sample,
         label: &value.label,
         texts: &value.texts,
+        severity: frame
+            .rich_detail
+            .as_deref()
+            .and_then(|detail| detail.severity.as_deref()),
     })
 }
 
@@ -7713,6 +7740,7 @@ mod tests {
                 value: frame_id,
             }],
             protocol_markers: Vec::new(),
+            rich_detail: None,
         }
     }
 
@@ -8591,6 +8619,7 @@ mod tests {
                     value: frame_id & 0xff,
                 }],
                 protocol_markers: Vec::new(),
+            rich_detail: None,
             })
             .collect::<Vec<_>>();
         let window = render_analyzer_track(
@@ -8638,6 +8667,7 @@ mod tests {
                     },
                 ],
                 protocol_markers: Vec::new(),
+            rich_detail: None,
             })
             .collect::<Vec<_>>();
         let view = WaveformRequest {
@@ -9657,6 +9687,7 @@ mod tests {
             value: 0,
             channel_values,
             protocol_markers: Vec::new(),
+            rich_detail: None,
         };
         let frames = vec![
             frame(0, 100, "start", Vec::new()),
@@ -9999,6 +10030,7 @@ mod tests {
                     kind: "dot".into(),
                 })
                 .collect(),
+            rich_detail: None,
         }];
         let markers = protocol_markers_for_track(
             &frames,
@@ -10046,6 +10078,7 @@ mod tests {
                     kind: "dot".into(),
                 },
             ],
+            rich_detail: None,
         }];
         let markers = protocol_markers_for_track(
             &frames,
@@ -10091,6 +10124,7 @@ mod tests {
                 sample: 150,
                 kind: "up_arrow".into(),
             }],
+            rich_detail: None,
         }];
         let track = render_analyzer_track(
             &frames,
@@ -10137,6 +10171,7 @@ mod tests {
                 sample: 150,
                 kind: "dot".into(),
             }],
+            rich_detail: None,
         }];
         let track = render_analyzer_track(
             &frames,
@@ -10198,6 +10233,7 @@ mod tests {
                 },
             ],
             protocol_markers: Vec::new(),
+            rich_detail: None,
         }];
         let tracks = vec![
             AnalyzerTrackRequest {
@@ -10250,6 +10286,7 @@ mod tests {
                 sample: 15,
                 kind: "up_arrow".into(),
             }],
+            rich_detail: None,
         };
 
         let mut shifted = frame;
@@ -10384,6 +10421,7 @@ mod tests {
                 value: frame_id,
             }],
             protocol_markers: Vec::new(),
+            rich_detail: None,
         })
         .collect::<Vec<_>>();
         let tracks = vec![
@@ -10454,6 +10492,7 @@ mod tests {
                 value: 0,
                 channel_values: Vec::new(),
                 protocol_markers: Vec::new(),
+            rich_detail: None,
             },
             DecodedFrame {
                 frame_id: 1,
@@ -10481,6 +10520,7 @@ mod tests {
                         kind: "dot".into(),
                     },
                 ],
+                rich_detail: None,
             },
             DecodedFrame {
                 frame_id: 2,
@@ -10491,6 +10531,7 @@ mod tests {
                 value: 0,
                 channel_values: Vec::new(),
                 protocol_markers: Vec::new(),
+            rich_detail: None,
             },
         ];
         let tracks = vec![
@@ -10547,6 +10588,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(33, AnalyzerProtocolMarkerKind::Dot)]
         );
+    }
+
+    #[test]
+    fn multi_bubble_propagates_highest_severity_priority() {
+        let make = |frame_id: u64, start: u64, severity: Option<&str>| DecodedFrame {
+            frame_id,
+            start_sample: start,
+            end_sample: start + 2,
+            frame_type: "hla".to_string(),
+            label: format!("event-{frame_id}"),
+            value: frame_id,
+            channel_values: vec![DecodedChannelValue {
+                channel: 0,
+                role: "HLA".to_string(),
+                label: format!("event-{frame_id}"),
+                texts: vec![format!("event-{frame_id}")],
+                value: frame_id,
+            }],
+            protocol_markers: Vec::new(),
+            rich_detail: severity.map(|s| {
+                Box::new(sigpilot_core::DecodedFrameRichDetail {
+                    markdown: None,
+                    severity: Some(s.to_string()),
+                    fields: Vec::new(),
+                })
+            }),
+        };
+        let frames = vec![
+            make(0, 10, Some("info")),
+            make(1, 13, Some("warning")),
+            make(2, 16, Some("error")),
+            make(3, 19, Some("success")),
+        ];
+        let track = render_analyzer_track(
+            &frames,
+            &AnalyzerTrackRequest {
+                channel: 0,
+                role: "HLA".to_string(),
+            },
+            &WaveformRequest {
+                start_sample: 0,
+                sample_count: 100_000,
+                pixels: 1_000,
+                channels: vec![0],
+            },
+        );
+        assert_eq!(track.bubbles.len(), 1);
+        assert_eq!(track.bubbles[0].bubble_type, AnalyzerBubbleType::MultiBubble);
+        assert_eq!(track.bubbles[0].severity.as_deref(), Some("error"));
     }
 
     #[test]

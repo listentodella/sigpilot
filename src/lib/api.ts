@@ -476,6 +476,19 @@ export interface DecodedChannelValue {
   value: number;
 }
 
+export type HlaFrameSeverity = "info" | "success" | "warning" | "error";
+
+export interface DecodedFrameField {
+  name: string;
+  value: string;
+}
+
+export interface DecodedFrameRichDetail {
+  markdown?: string;
+  severity?: HlaFrameSeverity;
+  fields?: DecodedFrameField[];
+}
+
 export interface DecodedFrame {
   frame_id: number;
   start_sample: number;
@@ -489,6 +502,7 @@ export interface DecodedFrame {
     sample: number;
     kind: AnalyzerProtocolMarker["kind"];
   }>;
+  rich_detail?: DecodedFrameRichDetail;
 }
 
 export interface AnalyzerFrameRef {
@@ -507,6 +521,7 @@ export interface AnalyzerBubble {
   end_sample: number;
   display_text: string[];
   result_count: number;
+  severity?: HlaFrameSeverity;
 }
 
 export interface UartFrameWindowRequest extends UartDecodeSettings {

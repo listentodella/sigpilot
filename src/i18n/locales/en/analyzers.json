@@ -124,5 +124,15 @@
   "i3cGlitchOverlayBanner": "{{name}} found {{count}} framing/parity error(s) (possible narrow SCL glitch) · Try setting SCL Glitch Filter to {{suggestedScl}} ns in analyzer settings",
   "jumpToFirstError": "Jump to error",
   "dismissHint": "Dismiss hint",
-  "openAnalyzerSettings": "Open settings"
+  "openAnalyzerSettings": "Open settings",
+  "zoomToFrame": "Zoom to frame",
+  "closePopover": "Close",
+  "hlaPopoverHoverHint": "Click to pin & inspect · Double-click to zoom",
+  "llaPopoverHoverHint": "Click to select · Double-click to zoom",
+  "hlaMultiFramesBadge": "{{count}} frames",
+  "hlaMoreFrames": "+ {{count}} more frames",
+  "hlaBackToCluster": "Back to cluster ({{count}})",
+  "samplesCount": "{{count}} samples",
+  "hlaClickItemHint": "Click an item to inspect full frame",
+  "hlaStructuredFields": "Fields ({{count}})"
 }

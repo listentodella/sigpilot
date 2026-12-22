@@ -491,6 +491,8 @@ mod tests {
                         fields,
                         channel_values: vec![],
                         markers: vec![],
+                        detail_markdown: None,
+                        severity: None,
                     })
                     .collect(),
             },

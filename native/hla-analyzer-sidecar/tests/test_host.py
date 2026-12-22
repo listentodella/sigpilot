@@ -272,5 +272,44 @@ class ShimTests(unittest.TestCase):
             configured_instance(Legacy, {'label': 1})
         with self.assertRaises(ValueError):
             configured_instance(Legacy, {'unknown': 1})
+
+    def test_rich_markdown_and_severity_contract(self):
+        from main import render_detail_markdown, resolve_severity, rich_specs_for
+
+        result_types = {
+            'cfg': {
+                'format': 'Config {{data.reg}}={{data.val}}',
+                'detail_markdown': '### Config `{{data.reg}}`\nValue: **{{data.val}}**',
+                'severity': 'Info',
+            },
+            'plain': {
+                'format': 'Plain {{data.x}}',
+            },
+        }
+        md_templates, severities = rich_specs_for(result_types)
+        t0, t1 = GraphTime(0), GraphTime(1)
+
+        cfg = AnalyzerFrame('cfg', t0, t1, {'reg': 'CTRL1', 'val': '0x25'})
+        self.assertEqual(render_detail_markdown(cfg, md_templates), '### Config `CTRL1`\nValue: **0x25**')
+        self.assertEqual(resolve_severity(cfg, severities), 'info')
+
+        override = AnalyzerFrame('cfg', t0, t1, {
+            'reg': 'CTRL1',
+            'val': '0xFF',
+            '_markdown': '> [!ERROR] CRC mismatch on `CTRL1`',
+            '_severity': 'ERROR',
+        })
+        self.assertEqual(render_detail_markdown(override, md_templates), '> [!ERROR] CRC mismatch on `CTRL1`')
+        self.assertEqual(resolve_severity(override, severities), 'error')
+
+        plain = AnalyzerFrame('plain', t0, t1, {'x': 1})
+        self.assertIsNone(render_detail_markdown(plain, md_templates))
+        self.assertIsNone(resolve_severity(plain, severities))
+
+        with self.assertRaises(ValueError):
+            rich_specs_for({'bad': {'severity': 'critical'}})
+        with self.assertRaises(ValueError):
+            rich_specs_for({'bad': {'detail_markdown': '{{{raw}}}'}})
+
 if __name__ == '__main__':
     unittest.main()

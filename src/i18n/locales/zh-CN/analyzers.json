@@ -124,5 +124,15 @@
   "i3cGlitchOverlayBanner": "{{name}} 检测到 {{count}} 处帧/校验错误（疑似 SCL 窄毛刺）· 可在分析仪设置中尝试将 SCL Glitch Filter 设为 {{suggestedScl}} ns 进行软件规避",
   "jumpToFirstError": "定位错误",
   "dismissHint": "关闭提示",
-  "openAnalyzerSettings": "打开设置"
+  "openAnalyzerSettings": "打开设置",
+  "zoomToFrame": "缩放至该帧",
+  "closePopover": "关闭",
+  "hlaPopoverHoverHint": "单击固定并查看全文 · 双击缩放至波形",
+  "llaPopoverHoverHint": "单击选中 · 双击缩放至波形",
+  "hlaMultiFramesBadge": "{{count}} 帧",
+  "hlaMoreFrames": "其余 {{count}} 帧未展开",
+  "hlaBackToCluster": "返回聚合列表（{{count}} 帧）",
+  "samplesCount": "{{count}} 采样点",
+  "hlaClickItemHint": "点击条目查看完整帧详情",
+  "hlaStructuredFields": "结构化字段（{{count}}）"
 }

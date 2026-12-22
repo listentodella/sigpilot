@@ -1,13 +1,46 @@
-import { CSSProperties, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Crosshair, X } from "lucide-react";
+import { CSSProperties, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Crosshair,
+  Table2,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { AnalyzerFrameRef, AnalyzerTrackWindow, WaveformTile } from "../lib/api";
+import { AnalyzerFrameRef, AnalyzerTrackWindow, HlaFrameSeverity, WaveformTile } from "../lib/api";
+import {
+  AnalyzerStructuredFields,
+  SafeMarkdownView,
+  severityDisplayLabel,
+} from "./SafeMarkdownView";
 import { analyzerBubbleLayout } from "../lib/analyzerBubbleLayout";
+import {
+  analyzerFrameDetailNeighbors,
+  findAnalyzerDecodedFrame,
+  formatAnalyzerFrameSeconds,
+  resolveAnalyzerFrameDetail,
+} from "../lib/analyzerFrameDetail";
 import {
   detectI3cGlitchHintBanner,
   i3cBubbleHasGlitchErrorText,
 } from "../lib/analyzerGlitchHint";
 import {
+  HLA_HOVER_DELAY_MS,
+  HLA_POPOVER_HOVER_MAX_ITEMS,
+  HLA_POPOVER_PINNED_MAX_ITEMS,
+  computeBubblePopoverPosition,
+  hlaBubbleSpilloverLayout,
+  isHlaAnalyzerTrack,
+  resolveBubblePopoverItems,
+  shouldShowBubbleHoverCard,
+  type BubblePopoverItem,
+} from "../lib/analyzerHlaBubble";
+import {
+  ANALYZER_BUBBLES_HEIGHT_PX,
   ANALYZER_BUBBLES_PADDING_PX,
   ANALYZER_STRIP_HEIGHT_PX,
   AnalyzerChannelRole,
@@ -49,14 +82,37 @@ const QUOTED_HEX_LABEL_PATTERN = /^'(.+)'\s+(0x[0-9A-F]+)$/i;
 
 interface AnalyzerBubbleTrack {
   analyzerId: string;
+  analyzerName: string;
   analyzerTypeKey: string;
   color: string;
   displayRadix: UiAnalyzerInstance["displayRadix"];
   highlightedFrameIndex: number | null;
+  isHla: boolean;
   key: string;
   nativeDecoderKey: string;
   role: AnalyzerChannelRole;
   window: AnalyzerTrackWindow | null;
+}
+
+interface BubblePopoverTarget {
+  analyzerId: string;
+  analyzerName: string;
+  bubbleKey: string;
+  channel: number;
+  color: string;
+  endSample: number;
+  fallbackLabels: string[];
+  frameBegin: number;
+  frameEnd: number;
+  glitchHintLine: string;
+  isHla: boolean;
+  multi: boolean;
+  parentCluster?: BubblePopoverTarget | null;
+  resultCount: number;
+  severity?: HlaFrameSeverity;
+  startSample: number;
+  trackIndex: number;
+  trackKey: string;
 }
 
 interface AnalyzerMarkerTrack {
@@ -82,14 +138,18 @@ interface AnalyzerProtocolMarkerSource {
 interface AnalyzerBubbleElementBinding {
   endSample: number;
   element: HTMLButtonElement;
+  isHla: boolean;
   labels: string[];
   lastDisplay?: string;
   lastOverflowLeft?: boolean;
   lastOverflowRight?: boolean;
+  lastSpilling?: boolean;
+  lastSpanWidthStyle?: string;
   lastText?: string;
   lastTransform?: string;
   lastWidthStyle?: string;
   multi: boolean;
+  nextStartSample: number | null;
   resultCount: number;
   startSample: number;
   textElement: HTMLElement | null;
@@ -99,6 +159,7 @@ interface AnalyzerBubblesOverlayProps {
   analyzers: UiAnalyzerInstance[];
   rowHeights: number[];
   rowTopInsets: number[];
+  sampleRateHz?: number;
   sessionId?: string;
   tile: WaveformTile | null;
   themeRevision?: number;
@@ -121,6 +182,7 @@ export function AnalyzerBubblesOverlay({
   analyzers,
   rowHeights,
   rowTopInsets,
+  sampleRateHz,
   sessionId,
   tile,
   themeRevision = 0,
@@ -179,11 +241,20 @@ export function AnalyzerBubblesOverlay({
   const callbacksRef = useRef({ onGoToFrame, onOpenTableFrame, onSelectFrame, onZoomBubble });
   callbacksRef.current = { onGoToFrame, onOpenTableFrame, onSelectFrame, onZoomBubble };
   const [overlayWidth, setOverlayWidth] = useState(1);
+  const [overlayHeight, setOverlayHeight] = useState(1);
   const [bubbleDomViewport, setBubbleDomViewport] = useState<BubbleDomViewport>(() => ({
     samples: Math.max(1, viewportSamples),
     start: viewportStart,
   }));
   const [hoveredTrackKey, setHoveredTrackKey] = useState<string | null>(null);
+  const [hoverPopover, setHoverPopover] = useState<BubblePopoverTarget | null>(null);
+  const [pinnedPopover, setPinnedPopover] = useState<BubblePopoverTarget | null>(null);
+  const [copiedPopoverKey, setCopiedPopoverKey] = useState<string>("");
+  const hoverTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const pinnedPopoverRef = useRef<BubblePopoverTarget | null>(null);
+  pinnedPopoverRef.current = pinnedPopover;
   const [dismissedGlitchHintKey, setDismissedGlitchHintKey] = useState<string | null>(null);
   const i3cGlitchBanner = useMemo(
     () => detectI3cGlitchHintBanner(effectiveAnalyzers),
@@ -231,12 +302,85 @@ export function AnalyzerBubblesOverlay({
   useEffect(() => {
     const overlay = overlayRef.current;
     if (!overlay) return;
-    const updateWidth = () => setOverlayWidth(Math.max(1, overlay.clientWidth));
-    const observer = new ResizeObserver(updateWidth);
+    const updateSize = () => {
+      setOverlayWidth(Math.max(1, overlay.clientWidth));
+      setOverlayHeight(Math.max(1, overlay.clientHeight));
+    };
+    const observer = new ResizeObserver(updateSize);
     observer.observe(overlay);
-    updateWidth();
+    updateSize();
     return () => observer.disconnect();
   }, []);
+
+  const cancelHoverPopover = useCallback((bubbleKey?: string) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverPopover((current) => {
+      if (!current) return null;
+      if (bubbleKey && current.bubbleKey !== bubbleKey) return current;
+      return null;
+    });
+  }, []);
+
+  const scheduleHoverPopover = useCallback((target: BubblePopoverTarget) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (pinnedPopoverRef.current?.bubbleKey === target.bubbleKey) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      if (pinnedPopoverRef.current?.bubbleKey === target.bubbleKey) return;
+      setHoverPopover(target);
+    }, HLA_HOVER_DELAY_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
+
+  // Dismiss ephemeral hover preview immediately while panning/zooming.
+  useEffect(() => {
+    cancelHoverPopover();
+  }, [cancelHoverPopover, viewportSamples, viewportStart]);
+
+  // Clear pinned popover if its analyzer was deleted.
+  useEffect(() => {
+    if (!pinnedPopover) return;
+    if (!effectiveAnalyzers.some((item) => item.id === pinnedPopover.analyzerId)) {
+      setPinnedPopover(null);
+    }
+  }, [effectiveAnalyzers, pinnedPopover]);
+
+  // Escape or clicking outside dismisses the pinned HLA inspection card.
+  useEffect(() => {
+    if (!pinnedPopover) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setPinnedPopover(null);
+      }
+    }
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (target.closest(".analyzerBubble.hla")) return;
+      setPinnedPopover(null);
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+    };
+  }, [pinnedPopover]);
 
   // `bubbleDomViewport` decides *which* bubbles have an element, and nothing
   // else: geometry and text are written imperatively every frame. Rebuilding the
@@ -300,7 +444,17 @@ export function AnalyzerBubblesOverlay({
       keysToUpdate.forEach((key) => {
         const binding = bubbleElementsRef.current.get(key);
         if (!binding) return;
-        const { endSample, element, labels, multi, resultCount, startSample, textElement } = binding;
+        const {
+          endSample,
+          element,
+          isHla,
+          labels,
+          multi,
+          nextStartSample,
+          resultCount,
+          startSample,
+          textElement,
+        } = binding;
         if (!nextVisibleKeys.has(key)) {
           if (binding.lastDisplay !== "none") {
             element.style.display = "none";
@@ -308,6 +462,58 @@ export function AnalyzerBubblesOverlay({
           }
           return;
         }
+        if (isHla) {
+          const hlaLayout = hlaBubbleSpilloverLayout({
+            startSample,
+            endSample,
+            nextStartSample,
+            viewportStart,
+            viewportSamples: samples,
+            viewportWidthPx: width,
+            labels,
+            multi,
+            resultCount,
+          });
+          const display = hlaLayout.visible ? "flex" : "none";
+          if (binding.lastDisplay !== display) {
+            element.style.display = display;
+            binding.lastDisplay = display;
+          }
+          if (!hlaLayout.visible) return;
+          const transform = `translate3d(${hlaLayout.leftPx}px, 0, 0)`;
+          const widthStyle = `${hlaLayout.visualWidthPx}px`;
+          const spanWidthStyle = `${hlaLayout.spanWidthPx}px`;
+          if (binding.lastTransform !== transform) {
+            element.style.transform = transform;
+            binding.lastTransform = transform;
+          }
+          if (binding.lastWidthStyle !== widthStyle) {
+            element.style.width = widthStyle;
+            binding.lastWidthStyle = widthStyle;
+          }
+          if (binding.lastSpanWidthStyle !== spanWidthStyle) {
+            element.style.setProperty("--hla-span-width", spanWidthStyle);
+            binding.lastSpanWidthStyle = spanWidthStyle;
+          }
+          if (binding.lastSpilling !== hlaLayout.isSpilling) {
+            element.classList.toggle("spilling", hlaLayout.isSpilling);
+            binding.lastSpilling = hlaLayout.isSpilling;
+          }
+          if (binding.lastOverflowLeft !== hlaLayout.overflowLeft) {
+            element.classList.toggle("overflowLeft", hlaLayout.overflowLeft);
+            binding.lastOverflowLeft = hlaLayout.overflowLeft;
+          }
+          if (binding.lastOverflowRight !== hlaLayout.overflowRight) {
+            element.classList.toggle("overflowRight", hlaLayout.overflowRight);
+            binding.lastOverflowRight = hlaLayout.overflowRight;
+          }
+          if (binding.lastText !== hlaLayout.inlineText) {
+            if (textElement) textElement.textContent = hlaLayout.inlineText;
+            binding.lastText = hlaLayout.inlineText;
+          }
+          return;
+        }
+
         const layout = analyzerBubbleLayout(startSample, endSample, viewportStart, samples, width);
         const { overflowLeft, overflowRight, visible } = layout;
         const display = visible ? "flex" : "none";
@@ -482,6 +688,8 @@ export function AnalyzerBubblesOverlay({
     themeRevision,
   ]);
 
+  const pinnedBubbleKey = pinnedPopover?.bubbleKey ?? null;
+
   const renderedContent = useMemo(
     () => (
       <>
@@ -508,10 +716,11 @@ export function AnalyzerBubblesOverlay({
 
             return (
               <div
-                className="analyzerBubbleStrip"
+                className={`analyzerBubbleStrip${track.isHla ? " hla" : ""}`}
                 data-analyzer-track={track.key}
                 data-bubble-count={bubbles.length}
                 data-first-bubble-start={bubbles[0]?.start_sample ?? ""}
+                data-is-hla={track.isHla ? "true" : "false"}
                 data-last-bubble-end={bubbles[bubbles.length - 1]?.end_sample ?? ""}
                 data-rendered-bubble-count={renderedBubbles.length}
                 data-window-state={frameWindow ? "ready" : "pending"}
@@ -527,39 +736,87 @@ export function AnalyzerBubblesOverlay({
                     ANALYZER_BUBBLES_PADDING_PX,
                 }}
               >
-                {renderedBubbles.map((bubble) => {
+                {renderedBubbles.map((bubble, localIndex) => {
                   // Built against the *live* viewport, not the element window.
                   // The window is deliberately wider than the screen, so using
                   // it here would place every bubble at a fraction of its real
                   // position until the update effect ran — a visible flash on
                   // every rebuild.
                   const viewSamples = Math.max(1, viewportSamples);
-                  const left = ((bubble.start_sample - viewportStart) / viewSamples) * overlayWidth;
-                  const originalBubbleWidth =
-                    ((bubble.end_sample - bubble.start_sample) / viewSamples) * overlayWidth;
-                  const right = left + originalBubbleWidth;
-                  const bubbleWidth = Math.max(
-                    1,
-                    Math.min(originalBubbleWidth + Math.min(0, left), overlayWidth - Math.max(left, 0)),
-                  );
-                  const overflowLeft = left < 0;
-                  const overflowRight = right > overlayWidth;
                   const firstFrameIndex = bubble.frame_id_interval.begin;
                   const multi = bubble.type === "MultiBubble" || bubble.result_count > 1;
                   const highlighted =
                     track.highlightedFrameIndex !== null &&
                     track.highlightedFrameIndex >= bubble.frame_id_interval.begin &&
                     track.highlightedFrameIndex < bubble.frame_id_interval.end;
-                  const arrowWidth =
-                    (overflowLeft ? BUBBLE_EDGE_ARROW_WIDTH_PX : 0) +
-                    (overflowRight ? BUBBLE_EDGE_ARROW_WIDTH_PX : 0);
                   const formattedDisplayText = formattedBubbleDisplayText(
                     bubble.display_text,
                     track.displayRadix,
                   );
-                  const text = multi
-                    ? multiBubbleText(formattedDisplayText, bubble.result_count, bubbleWidth - 28)
-                    : bestFrameText(formattedDisplayText, bubbleWidth - arrowWidth - 6);
+                  const bubbleKey = analyzerBubbleKey(track.key, bubble);
+                  const nextStartSample = track.isHla
+                    ? bubbles[renderStartIndex + localIndex + 1]?.start_sample ??
+                      nextFrame?.start_sample ??
+                      null
+                    : null;
+
+                  let displayStyle: "flex" | "none";
+                  let leftPx: number;
+                  let widthPx: number;
+                  let spanWidthPx: number | null = null;
+                  let isSpilling = false;
+                  let overflowLeft: boolean;
+                  let overflowRight: boolean;
+                  let text: string;
+                  let initialTruncated = false;
+
+                  if (track.isHla) {
+                    const hlaLayout = hlaBubbleSpilloverLayout({
+                      startSample: bubble.start_sample,
+                      endSample: bubble.end_sample,
+                      nextStartSample,
+                      viewportStart,
+                      viewportSamples: viewSamples,
+                      viewportWidthPx: overlayWidth,
+                      labels: formattedDisplayText,
+                      multi,
+                      resultCount: bubble.result_count,
+                    });
+                    displayStyle = hlaLayout.visible ? "flex" : "none";
+                    leftPx = hlaLayout.leftPx;
+                    widthPx = hlaLayout.visualWidthPx;
+                    spanWidthPx = hlaLayout.spanWidthPx;
+                    isSpilling = hlaLayout.isSpilling;
+                    overflowLeft = hlaLayout.overflowLeft;
+                    overflowRight = hlaLayout.overflowRight;
+                    text = hlaLayout.inlineText;
+                    initialTruncated = hlaLayout.isTruncated;
+                  } else {
+                    const left =
+                      ((bubble.start_sample - viewportStart) / viewSamples) * overlayWidth;
+                    const originalBubbleWidth =
+                      ((bubble.end_sample - bubble.start_sample) / viewSamples) * overlayWidth;
+                    const right = left + originalBubbleWidth;
+                    const bubbleWidth = Math.max(
+                      1,
+                      Math.min(
+                        originalBubbleWidth + Math.min(0, left),
+                        overlayWidth - Math.max(left, 0),
+                      ),
+                    );
+                    overflowLeft = left < 0;
+                    overflowRight = right > overlayWidth;
+                    const arrowWidth =
+                      (overflowLeft ? BUBBLE_EDGE_ARROW_WIDTH_PX : 0) +
+                      (overflowRight ? BUBBLE_EDGE_ARROW_WIDTH_PX : 0);
+                    displayStyle = right >= 0 && left <= overlayWidth ? "flex" : "none";
+                    leftPx = Math.max(left, 0);
+                    widthPx = bubbleWidth;
+                    text = multi
+                      ? multiBubbleText(formattedDisplayText, bubble.result_count, bubbleWidth - 28)
+                      : bestFrameText(formattedDisplayText, bubbleWidth - arrowWidth - 6);
+                  }
+
                   const tooltip = multi
                     ? bubbleTooltipText(formattedDisplayText, bubble.result_count, multi, text)
                     : formattedDisplayText[0] ?? "";
@@ -569,28 +826,94 @@ export function AnalyzerBubblesOverlay({
                       track.nativeDecoderKey || track.analyzerTypeKey,
                       tooltip,
                     )
-                      ? `\n${analyzerT("i3cGlitchBubbleTip")}`
+                      ? analyzerT("i3cGlitchBubbleTip")
                       : "";
-                  const bubbleKey = analyzerBubbleKey(track.key, bubble);
+                  const pinnedHere = pinnedBubbleKey === bubbleKey;
+                  const useRichPopover = shouldShowBubbleHoverCard({
+                    isHla: track.isHla,
+                    multi,
+                    labels: formattedDisplayText,
+                    renderedText: text,
+                    isTruncated: initialTruncated,
+                  });
+
+                  const buildPopoverTarget = (): BubblePopoverTarget => ({
+                    analyzerId: track.analyzerId,
+                    analyzerName: track.analyzerName,
+                    bubbleKey,
+                    channel: track.role.channel,
+                    color: track.color,
+                    endSample: bubble.end_sample,
+                    fallbackLabels: formattedDisplayText,
+                    frameBegin: bubble.frame_id_interval.begin,
+                    frameEnd: bubble.frame_id_interval.end,
+                    glitchHintLine,
+                    isHla: track.isHla,
+                    multi,
+                    resultCount: bubble.result_count,
+                    severity: bubble.severity,
+                    startSample: bubble.start_sample,
+                    trackIndex,
+                    trackKey: track.key,
+                  });
 
                   function handleClick(event: MouseEvent<HTMLButtonElement>) {
                     event.stopPropagation();
+                    cancelHoverPopover();
                     if (event.metaKey || event.ctrlKey) {
                       callbacksRef.current.onOpenTableFrame(track.analyzerId, firstFrameIndex);
                     } else {
                       callbacksRef.current.onSelectFrame(track.analyzerId, firstFrameIndex);
+                      if (track.isHla) {
+                        setPinnedPopover(buildPopoverTarget());
+                      }
                     }
+                  }
+
+                  function handleMouseEnter() {
+                    const liveText =
+                      bubbleElementsRef.current.get(bubbleKey)?.textElement?.textContent ?? text;
+                    const liveTruncated =
+                      initialTruncated ||
+                      (bubbleElementsRef.current.get(bubbleKey)?.textElement
+                        ? bubbleElementsRef.current.get(bubbleKey)!.textElement!.scrollWidth >
+                          bubbleElementsRef.current.get(bubbleKey)!.textElement!.clientWidth + 1
+                        : false);
+                    if (
+                      shouldShowBubbleHoverCard({
+                        isHla: track.isHla,
+                        multi,
+                        labels: formattedDisplayText,
+                        renderedText: liveText,
+                        isTruncated: liveTruncated,
+                      })
+                    ) {
+                      scheduleHoverPopover(buildPopoverTarget());
+                    }
+                  }
+
+                  const bubbleStyle: CSSProperties & Record<string, string | number> = {
+                    display: displayStyle,
+                    left: 0,
+                    transform: `translate3d(${leftPx}px, 0, 0)`,
+                    width: widthPx,
+                    "--analyzer-color": track.color,
+                  };
+                  if (spanWidthPx !== null) {
+                    bubbleStyle["--hla-span-width"] = `${spanWidthPx}px`;
                   }
 
                   return (
                     <button
-                      className={`analyzerBubble ${multi ? "multi" : ""} ${highlighted ? "highlighted" : ""} ${overflowLeft ? "overflowLeft" : ""} ${overflowRight ? "overflowRight" : ""}`}
+                      className={`analyzerBubble ${track.isHla ? "hla" : ""} ${isSpilling ? "spilling" : ""} ${pinnedHere ? "pinned" : ""} ${multi ? "multi" : ""} ${highlighted ? "highlighted" : ""} ${overflowLeft ? "overflowLeft" : ""} ${overflowRight ? "overflowRight" : ""}`}
                       data-bubble-end={bubble.end_sample}
                       data-bubble-start={bubble.start_sample}
+                      data-severity={track.isHla ? bubble.severity : undefined}
                       key={bubbleKey}
                       onClick={handleClick}
                       onDoubleClick={(event) => {
                         event.stopPropagation();
+                        cancelHoverPopover();
                         callbacksRef.current.onZoomBubble(
                           track.analyzerId,
                           bubble.start_sample,
@@ -598,20 +921,18 @@ export function AnalyzerBubblesOverlay({
                           firstFrameIndex,
                         );
                       }}
-                      style={{
-                        display: right >= 0 && left <= overlayWidth ? "flex" : "none",
-                        left: 0,
-                        transform: `translate3d(${Math.max(left, 0)}px, 0, 0)`,
-                        width: bubbleWidth,
-                        "--analyzer-color": track.color,
-                      } as CSSProperties}
+                      onMouseEnter={handleMouseEnter}
+                      onMouseLeave={() => cancelHoverPopover(bubbleKey)}
+                      style={bubbleStyle}
                       ref={(element) => {
                         if (element) {
                           bubbleElementsRef.current.set(bubbleKey, {
                             endSample: bubble.end_sample,
                             element,
+                            isHla: track.isHla,
                             labels: formattedDisplayText,
                             multi,
+                            nextStartSample,
                             resultCount: bubble.result_count,
                             startSample: bubble.start_sample,
                             textElement: element.querySelector<HTMLElement>(".analyzerBubbleText"),
@@ -620,17 +941,22 @@ export function AnalyzerBubblesOverlay({
                           bubbleElementsRef.current.delete(bubbleKey);
                         }
                       }}
-                      title={`${tooltip}${glitchHintLine}\n${navigator.platform.includes("Mac") ? "⌘" : "Ctrl"}+click to scroll to table row`}
+                      title={
+                        useRichPopover
+                          ? undefined
+                          : `${tooltip}${glitchHintLine ? `\n${glitchHintLine}` : ""}\n${navigator.platform.includes("Mac") ? "⌘" : "Ctrl"}+click to scroll to table row`
+                      }
                       type="button"
                     >
-                      {!multi && <span className="analyzerBubbleArrow left" />}
+                      {track.isHla && <span className="analyzerBubbleHlaSpan" aria-hidden="true" />}
+                      {!track.isHla && !multi && <span className="analyzerBubbleArrow left" />}
                       {multi && (
                         <span className="analyzerBubbleCounter">
                           {bubble.result_count > MAX_MULTI_BUBBLE_COUNT ? `${MAX_MULTI_BUBBLE_COUNT}+` : bubble.result_count}
                         </span>
                       )}
                       <span className="analyzerBubbleText">{text}</span>
-                      {!multi && <span className="analyzerBubbleArrow right" />}
+                      {!track.isHla && !multi && <span className="analyzerBubbleArrow right" />}
                     </button>
                   );
                 })}
@@ -666,10 +992,14 @@ export function AnalyzerBubblesOverlay({
       </>
     ),
     [
+      analyzerT,
       bubbleTracksByChannel,
       bubbleDomViewport,
+      cancelHoverPopover,
       hoveredTrackKey,
+      pinnedBubbleKey,
       rowTops,
+      scheduleHoverPopover,
       visibleChannelIndexes,
       // `viewportStart` / `viewportSamples` / `overlayWidth` are read above but
       // deliberately absent here. Listing them would rebuild every bubble
@@ -680,10 +1010,400 @@ export function AnalyzerBubblesOverlay({
     ],
   );
 
+  const activePopover = pinnedPopover ?? hoverPopover;
+  const activePopoverPinned = pinnedPopover !== null;
+  const activePopoverAnalyzer = activePopover
+    ? effectiveAnalyzers.find((item) => item.id === activePopover.analyzerId) ?? null
+    : null;
+  const activePopoverRowIndex = activePopover
+    ? visibleChannelRows.get(activePopover.channel)
+    : undefined;
+
+  const activePopoverView = (() => {
+    if (!activePopover || activePopoverRowIndex === undefined) return null;
+    const anchorTopPx =
+      (rowTops[activePopoverRowIndex] ?? 0) +
+      activePopover.trackIndex * ANALYZER_STRIP_HEIGHT_PX +
+      ANALYZER_BUBBLES_PADDING_PX;
+    const baseAnchor = analyzerBubbleLayout(
+      activePopover.startSample,
+      activePopover.endSample,
+      viewportStart,
+      Math.max(1, viewportSamples),
+      overlayWidth,
+    );
+    const position = computeBubblePopoverPosition({
+      anchorLeftPx: baseAnchor.leftPx,
+      anchorWidthPx: baseAnchor.widthPx,
+      anchorTopPx,
+      anchorHeightPx: ANALYZER_BUBBLES_HEIGHT_PX,
+      overlayWidthPx: overlayWidth,
+      overlayHeightPx: overlayHeight,
+      pinned: activePopoverPinned,
+    });
+
+    const resolvedDetail = !activePopover.multi
+      ? resolveAnalyzerFrameDetail({
+          analyzers: effectiveAnalyzers,
+          analyzerId: activePopover.analyzerId,
+          frameIndex: activePopover.frameBegin,
+        })
+      : null;
+    const singleLabel = resolvedDetail?.frame.label ?? activePopover.fallbackLabels[0] ?? "";
+    const richDetail = resolvedDetail?.frame.rich_detail;
+    const richMarkdown = richDetail?.markdown?.trim() ? richDetail.markdown : null;
+    const richFields = richDetail?.fields ?? [];
+    const activeSeverity =
+      (!activePopover.multi ? richDetail?.severity : undefined) ?? activePopover.severity;
+    const frameType = resolvedDetail?.frame.frame_type ?? "";
+    const frameNumber = resolvedDetail?.frameNumber ?? activePopover.frameBegin + 1;
+    const startSample = resolvedDetail?.frame.start_sample ?? activePopover.startSample;
+    const endSample = resolvedDetail?.frame.end_sample ?? activePopover.endSample;
+    const durationSamples = Math.max(0, endSample - startSample);
+    const neighbors = !activePopover.multi
+      ? analyzerFrameDetailNeighbors(activePopoverAnalyzer, activePopover.frameBegin)
+      : { frameCount: 0, nextIndex: null, previousIndex: null };
+    const multiItems: BubblePopoverItem[] = activePopover.multi
+      ? resolveBubblePopoverItems({
+          analyzer: activePopoverAnalyzer,
+          frameBegin: activePopover.frameBegin,
+          frameEnd: activePopover.frameEnd,
+          fallbackLabels: activePopover.fallbackLabels,
+          resultCount: activePopover.resultCount,
+          maxItems: activePopoverPinned
+            ? HLA_POPOVER_PINNED_MAX_ITEMS
+            : HLA_POPOVER_HOVER_MAX_ITEMS,
+        })
+      : [];
+    const remainingCount = activePopover.multi
+      ? Math.max(0, activePopover.resultCount - multiItems.length)
+      : 0;
+    const copyText = activePopover.multi
+      ? multiItems.map((item) => item.label).join("\n")
+      : richMarkdown ?? singleLabel;
+    const popoverCopyId = `${activePopover.bubbleKey}:${activePopover.frameBegin}:${activePopover.multi ? "m" : "s"}`;
+    const copied = copiedPopoverKey === popoverCopyId;
+
+    const validSampleRate =
+      typeof sampleRateHz === "number" && Number.isFinite(sampleRateHz) && sampleRateHz > 0
+        ? sampleRateHz
+        : null;
+
+    const stepToNeighbor = (neighborIndex: number) => {
+      const neighborFrame = findAnalyzerDecodedFrame(
+        activePopoverAnalyzer?.decodedFrames ?? [],
+        neighborIndex,
+      );
+      callbacksRef.current.onGoToFrame(
+        activePopover.analyzerId,
+        neighborIndex,
+        neighborFrame ?? undefined,
+      );
+      setPinnedPopover({
+        ...activePopover,
+        bubbleKey: `${activePopover.trackKey}:${neighborFrame?.start_sample ?? startSample}:${neighborIndex}:${neighborIndex + 1}`,
+        endSample: neighborFrame?.end_sample ?? endSample,
+        fallbackLabels: neighborFrame ? [neighborFrame.label] : [],
+        frameBegin: neighborIndex,
+        frameEnd: neighborIndex + 1,
+        multi: false,
+        parentCluster: null,
+        resultCount: 1,
+        severity: neighborFrame?.rich_detail?.severity,
+        startSample: neighborFrame?.start_sample ?? startSample,
+      });
+    };
+
+    const inspectClusterItem = (item: BubblePopoverItem) => {
+      if (item.frameId === null) return;
+      callbacksRef.current.onSelectFrame(activePopover.analyzerId, item.frameId);
+      setPinnedPopover({
+        ...activePopover,
+        bubbleKey: `${activePopover.trackKey}:${item.startSample ?? startSample}:${item.frameId}:${item.frameId + 1}`,
+        endSample: item.endSample ?? endSample,
+        fallbackLabels: [item.label],
+        frameBegin: item.frameId,
+        frameEnd: item.frameId + 1,
+        multi: false,
+        parentCluster: activePopover,
+        resultCount: 1,
+        severity: item.severity,
+        startSample: item.startSample ?? startSample,
+      });
+    };
+
+    const handleCopyPopover = () => {
+      if (!copyText) return;
+      void navigator.clipboard
+        ?.writeText(copyText)
+        .then(() => {
+          setCopiedPopoverKey(popoverCopyId);
+          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+          copiedTimerRef.current = window.setTimeout(() => {
+            copiedTimerRef.current = null;
+            setCopiedPopoverKey((current) => (current === popoverCopyId ? "" : current));
+          }, 1200);
+        })
+        .catch(() => {
+          setCopiedPopoverKey("");
+        });
+    };
+
+    const popoverStyle: CSSProperties & Record<string, string | number> = {
+      left: position.leftPx,
+      width: position.widthPx,
+      "--analyzer-color": activePopover.color,
+      "--popover-caret-left": `${position.caretLeftPx}px`,
+    };
+    if (position.topPx !== null) popoverStyle.top = position.topPx;
+    if (position.bottomPx !== null) popoverStyle.bottom = position.bottomPx;
+
+    return (
+      <div
+        aria-label={activePopover.analyzerName}
+        className={`analyzerHlaPopover ${activePopoverPinned ? "pinned" : "hover"} ${position.placement}`}
+        data-analyzer-id={activePopover.analyzerId}
+        data-mode={activePopoverPinned ? "pinned" : "hover"}
+        data-severity={activeSeverity}
+        onClick={activePopoverPinned ? (event) => event.stopPropagation() : undefined}
+        onDoubleClick={activePopoverPinned ? (event) => event.stopPropagation() : undefined}
+        onMouseDown={activePopoverPinned ? (event) => event.stopPropagation() : undefined}
+        onPointerDown={activePopoverPinned ? (event) => event.stopPropagation() : undefined}
+        onWheel={activePopoverPinned ? (event) => event.stopPropagation() : undefined}
+        ref={activePopoverPinned ? popoverRef : undefined}
+        role={activePopoverPinned ? "dialog" : "tooltip"}
+        style={popoverStyle}
+      >
+        <span className="analyzerHlaPopoverCaret" aria-hidden="true" />
+        <div className="analyzerHlaPopoverHeader">
+          <span className="analyzerHlaPopoverDot" />
+          <span className="analyzerHlaPopoverName" title={activePopover.analyzerName}>
+            {activePopover.analyzerName}
+          </span>
+          {activePopover.multi ? (
+            <span className="analyzerHlaPopoverBadge">
+              {analyzerT("hlaMultiFramesBadge", { count: activePopover.resultCount })}
+            </span>
+          ) : (
+            <span className="analyzerHlaPopoverNumber">#{frameNumber}</span>
+          )}
+          {activeSeverity ? (
+            <span className={`analyzerSeverityChip severity-${activeSeverity}`}>
+              {severityDisplayLabel(activeSeverity)}
+            </span>
+          ) : null}
+          {!activePopover.multi && frameType ? (
+            <span className="analyzerHlaPopoverType" title={frameType}>
+              {frameType}
+            </span>
+          ) : null}
+          {activePopoverPinned ? (
+            <div className="analyzerHlaPopoverActions">
+              {!activePopover.multi ? (
+                <>
+                  <button
+                    aria-label={analyzerT("previousFrame")}
+                    disabled={neighbors.previousIndex === null}
+                    onClick={() => {
+                      if (neighbors.previousIndex !== null) stepToNeighbor(neighbors.previousIndex);
+                    }}
+                    title={analyzerT("previousFrame")}
+                    type="button"
+                  >
+                    <ChevronLeft size={13} />
+                  </button>
+                  <button
+                    aria-label={analyzerT("nextFrame")}
+                    disabled={neighbors.nextIndex === null}
+                    onClick={() => {
+                      if (neighbors.nextIndex !== null) stepToNeighbor(neighbors.nextIndex);
+                    }}
+                    title={analyzerT("nextFrame")}
+                    type="button"
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                </>
+              ) : null}
+              <button
+                aria-label={copied ? analyzerT("copied") : analyzerT("copyFrameText")}
+                onClick={handleCopyPopover}
+                title={copied ? analyzerT("copied") : analyzerT("copyFrameText")}
+                type="button"
+              >
+                {copied ? <Check size={12} /> : <Copy size={12} />}
+              </button>
+              <button
+                aria-label={analyzerT("zoomToFrame")}
+                onClick={() =>
+                  callbacksRef.current.onZoomBubble(
+                    activePopover.analyzerId,
+                    startSample,
+                    endSample,
+                    activePopover.frameBegin,
+                  )
+                }
+                title={analyzerT("zoomToFrame")}
+                type="button"
+              >
+                <Crosshair size={12} />
+              </button>
+              <button
+                aria-label={analyzerT("openInTable")}
+                onClick={() =>
+                  callbacksRef.current.onOpenTableFrame(
+                    activePopover.analyzerId,
+                    activePopover.frameBegin,
+                  )
+                }
+                title={analyzerT("openInTable")}
+                type="button"
+              >
+                <Table2 size={12} />
+              </button>
+              <button
+                aria-label={analyzerT("closePopover")}
+                onClick={() => setPinnedPopover(null)}
+                title={analyzerT("closePopover")}
+                type="button"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {activePopoverPinned && activePopover.parentCluster ? (
+          <button
+            className="analyzerHlaPopoverBack"
+            onClick={() => setPinnedPopover(activePopover.parentCluster ?? null)}
+            type="button"
+          >
+            <ArrowLeft size={11} />
+            <span>
+              {analyzerT("hlaBackToCluster", { count: activePopover.parentCluster.resultCount })}
+            </span>
+          </button>
+        ) : null}
+
+        {activePopoverPinned ? (
+          <div className="analyzerHlaPopoverMeta">
+            <span className="analyzerHlaPopoverMetaItem">
+              <span className="analyzerHlaPopoverMetaLabel">{analyzerT("start")}</span>
+              <span className="analyzerHlaPopoverMetaValue">
+                {validSampleRate
+                  ? formatAnalyzerFrameSeconds(startSample / validSampleRate)
+                  : startSample.toLocaleString()}
+              </span>
+            </span>
+            <span className="analyzerHlaPopoverMetaItem">
+              <span className="analyzerHlaPopoverMetaLabel">{analyzerT("duration")}</span>
+              <span className="analyzerHlaPopoverMetaValue">
+                {validSampleRate
+                  ? formatAnalyzerFrameSeconds(durationSamples / validSampleRate)
+                  : analyzerT("samplesCount", { count: durationSamples.toLocaleString() })}
+              </span>
+            </span>
+            {validSampleRate ? (
+              <span className="analyzerHlaPopoverMetaItem">
+                <span className="analyzerHlaPopoverMetaLabel">{analyzerT("startSample")}</span>
+                <span className="analyzerHlaPopoverMetaValue">{startSample.toLocaleString()}</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {activePopover.multi ? (
+          <>
+            <div className="analyzerHlaPopoverList">
+              {multiItems.map((item, idx) => {
+                const clickable = activePopoverPinned && item.frameId !== null;
+                return clickable ? (
+                  <button
+                    className="analyzerHlaPopoverListItem interactive"
+                    data-severity={item.severity}
+                    key={`${item.frameId ?? idx}-${idx}`}
+                    onClick={() => inspectClusterItem(item)}
+                    type="button"
+                  >
+                    <span className="analyzerHlaPopoverListIndex">
+                      #{item.frameId !== null ? item.frameId + 1 : idx + 1}
+                    </span>
+                    {item.severity ? (
+                      <span className={`analyzerSeverityChip severity-${item.severity}`}>
+                        {severityDisplayLabel(item.severity)}
+                      </span>
+                    ) : null}
+                    {item.frameType ? (
+                      <span className="analyzerHlaPopoverListType">{item.frameType}</span>
+                    ) : null}
+                    <span className="analyzerHlaPopoverListText">{item.label}</span>
+                  </button>
+                ) : (
+                  <div
+                    className="analyzerHlaPopoverListItem"
+                    data-severity={item.severity}
+                    key={`${item.frameId ?? idx}-${idx}`}
+                  >
+                    <span className="analyzerHlaPopoverListIndex">
+                      #{item.frameId !== null ? item.frameId + 1 : idx + 1}
+                    </span>
+                    {item.severity ? (
+                      <span className={`analyzerSeverityChip severity-${item.severity}`}>
+                        {severityDisplayLabel(item.severity)}
+                      </span>
+                    ) : null}
+                    {item.frameType ? (
+                      <span className="analyzerHlaPopoverListType">{item.frameType}</span>
+                    ) : null}
+                    <span className="analyzerHlaPopoverListText">{item.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+            {remainingCount > 0 ? (
+              <div className="analyzerHlaPopoverMore">
+                {analyzerT("hlaMoreFrames", { count: remainingCount })}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {richMarkdown ? (
+              <div className="analyzerHlaPopoverBody rich">
+                <SafeMarkdownView compact={!activePopoverPinned} markdown={richMarkdown} />
+              </div>
+            ) : (
+              <div className="analyzerHlaPopoverBody">{singleLabel}</div>
+            )}
+            {activePopoverPinned && richFields.length > 0 ? (
+              <AnalyzerStructuredFields defaultOpen={!richMarkdown} fields={richFields} />
+            ) : null}
+          </>
+        )}
+
+        {activePopover.glitchHintLine ? (
+          <div className="analyzerHlaPopoverGlitchHint">{activePopover.glitchHintLine}</div>
+        ) : null}
+
+        {!activePopoverPinned ? (
+          <div className="analyzerHlaPopoverFooter">
+            {activePopover.isHla
+              ? analyzerT("hlaPopoverHoverHint")
+              : analyzerT("llaPopoverHoverHint")}
+          </div>
+        ) : activePopover.multi && multiItems.some((item) => item.frameId !== null) ? (
+          <div className="analyzerHlaPopoverFooter">{analyzerT("hlaClickItemHint")}</div>
+        ) : null}
+      </div>
+    );
+  })();
+
   return (
     <div className="analyzerBubblesOverlay" ref={overlayRef}>
       <canvas className="analyzerMarkersCanvas" aria-hidden="true" />
       <div className="analyzerOverlayTransformLayer">{renderedContent}</div>
+      {activePopoverView}
       {visibleGlitchBanner ? (
         <div
           className="analyzerGlitchHintBubble"
@@ -889,12 +1609,19 @@ function useStableAnalyzerBubbleTracks(analyzers: UiAnalyzerInstance[]) {
       const renderedTracksByRole = new Map(
         analyzer.renderedTracks.map((track) => [analyzerTrackRoleKey(track.channel, track.role), track]),
       );
+      const analyzerTypeKey = analyzer.type.toLowerCase();
       return analyzerBubbleRoles(analyzer).map((role) => ({
         analyzerId: analyzer.id,
-        analyzerTypeKey: analyzer.type.toLowerCase(),
+        analyzerName: analyzer.name,
+        analyzerTypeKey,
         color: analyzer.color,
         displayRadix: analyzer.displayRadix,
         highlightedFrameIndex: analyzer.highlightedFrameIndex,
+        isHla: isHlaAnalyzerTrack({
+          hla: analyzer.hla,
+          analyzerTypeKey,
+          roleTitle: role.title,
+        }),
         key: `${analyzer.id}:${role.title}:${role.channel}:bubbles`,
         nativeDecoderKey: analyzer.nativeDecoderId.toLowerCase(),
         role,
@@ -962,10 +1689,12 @@ function analyzerBubbleTracksEqual(left: AnalyzerBubbleTrack[], right: AnalyzerB
     return Boolean(
       candidate &&
         track.analyzerId === candidate.analyzerId &&
+        track.analyzerName === candidate.analyzerName &&
         track.analyzerTypeKey === candidate.analyzerTypeKey &&
         track.color === candidate.color &&
         track.displayRadix === candidate.displayRadix &&
         track.highlightedFrameIndex === candidate.highlightedFrameIndex &&
+        track.isHla === candidate.isHla &&
         track.key === candidate.key &&
         track.nativeDecoderKey === candidate.nativeDecoderKey &&
         track.window === candidate.window &&
