@@ -53,3 +53,36 @@ test("macOS install repairs an installed Python link conflict only on hosted CI"
   assert.notEqual(missing.status, 0);
   assert.doesNotMatch(readFileSync(log, "utf8"), /link --overwrite/);
 }));
+
+test("macOS install skips upgrades for preinstalled formulae and reuses preinstalled Homebrew Python", () => temporary((root) => {
+  const bin = join(root, "bin"), python314 = join(root, "python314"), ghEnv = join(root, "github_env");
+  mkdirSync(bin); mkdirSync(join(python314, "bin"), { recursive: true });
+  writeFileSync(join(python314, "bin/python3.14"), "#!/bin/sh\necho 'Python 3.14.7'\n", { mode: 0o755 });
+  writeFileSync(ghEnv, "");
+  const log = join(root, "calls");
+  writeFileSync(join(bin, "brew"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$TEST_BREW_LOG"
+case "$*" in
+'list --versions cmake') echo 'cmake 4.4.3';;
+'list --versions ninja') echo 'ninja 1.13.2';;
+'list --versions pkgconf') echo 'pkgconf 3.0.6';;
+'list --versions glib') echo 'glib 2.88.3';;
+'list --versions jq') echo 'jq 1.8.2';;
+'list --versions python@3.14') echo 'python@3.14 3.14.7';;
+'--prefix python@3.14') printf '%s\\n' "$TEST_PYTHON314_ROOT";;
+install*) exit 99;;
+esac
+`, { mode: 0o755 });
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    TEST_BREW_LOG: log,
+    TEST_PYTHON314_ROOT: python314,
+    GITHUB_ENV: ghEnv,
+  };
+  const result = spawnSync("bash", ["scripts/install-macos-native-deps.sh", "cmake", "ninja", "pkg-config"], { env });
+  assert.equal(result.status, 0, result.stderr.toString());
+  assert.doesNotMatch(readFileSync(log, "utf8"), /^install\b/m);
+  assert.match(readFileSync(ghEnv, "utf8"), /SIGPILOT_HOMEBREW_PYTHON_FORMULA=python@3\.14/);
+  assert.match(readFileSync(ghEnv, "utf8"), /SIGPILOT_PYTHON_EXECUTABLE=.*python3\.14/);
+}));

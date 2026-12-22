@@ -11,10 +11,10 @@ export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 
 formula_installed() {
   local name="$1"
-  if brew list --versions "$name" >/dev/null 2>&1; then
+  if [[ -n "$(brew list --versions "$name" 2>/dev/null || true)" ]]; then
     return 0
   fi
-  if [[ "$name" == "pkg-config" ]] && brew list --versions pkgconf >/dev/null 2>&1; then
+  if [[ "$name" == "pkg-config" && -n "$(brew list --versions pkgconf 2>/dev/null || true)" ]]; then
     return 0
   fi
   return 1
