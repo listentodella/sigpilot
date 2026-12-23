@@ -169,6 +169,22 @@ export function RemoteSettingsPanel() {
                   />
                 </label>
                 <p className="mcpHint">{t("extraUrlsHint")}</p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const detected = (setup?.suggested_lan_urls ?? (setup?.suggested_lan_url ? [setup.suggested_lan_url] : []))
+                      .map((url) => replaceUrlPort(url, draft.port));
+                    if (detected.length) {
+                      change({
+                        public_url: detected[0],
+                        extra_public_urls: detected.slice(1),
+                      });
+                    }
+                  }}
+                >
+                  {t("detectLanUrls")}
+                </button>
               </>
             )}
             <label className="mcpPort">

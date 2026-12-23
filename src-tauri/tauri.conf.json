@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "dev.sigpilot.app",
   "build": {
-    "beforeDevCommand": "node scripts/prepare-mcp-bridge.mjs --profile dev && node scripts/prepare-tauri-resources.mjs && pnpm dev",
+    "beforeDevCommand": "pnpm build && node scripts/prepare-mcp-bridge.mjs --profile dev && node scripts/prepare-tauri-resources.mjs && pnpm dev",
     "beforeBuildCommand": "pnpm build && node scripts/prepare-mcp-bridge.mjs --profile release && node scripts/prepare-tauri-resources.mjs",
     "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../dist"

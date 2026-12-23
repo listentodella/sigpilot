@@ -234,6 +234,8 @@ jobs:
           node scripts/smoke-native-runtime.mjs "$portableRoot/resources/native"
           & "$portableRoot/sigpilot.exe" --version
           & "$portableRoot/sigpilot.exe" devices --json | Out-Null
+          $serveStatus = (& "$portableRoot/sigpilot.exe" serve status --json) | ConvertFrom-Json
+          if (-not $serveStatus.embedded_web_assets) { throw "sigpilot.exe is missing embedded remote web assets" }
 
       - name: Archive Windows portable and standalone CLI bundles
         shell: pwsh
@@ -398,6 +400,7 @@ jobs:
           cp packaging/linux/70-sigpilot-usb.rules "$stage/resources/udev/70-sigpilot-usb.rules"
           "$stage/sigpilot" --version
           "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
+          "$stage/sigpilot" serve status --json | jq -e '.embedded_web_assets == true' >/dev/null
           "$stage/sigpilot" skill print | grep -q '^name: sigpilot-cli$'
           "$stage/sigpilot" udev print | grep -q 'ATTR{idVendor}=="16c0"'
           tar -C "$stage" -czf "$bundle_root/sigpilot-cli-linux-x64.tar.gz" sigpilot resources
@@ -531,6 +534,7 @@ jobs:
           cp -R resources/bitstreams resources/firmware resources/native "$stage/resources/"
           "$stage/sigpilot" --version
           "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
+          "$stage/sigpilot" serve status --json | jq -e '.embedded_web_assets == true' >/dev/null
           "$stage/sigpilot" skill print | grep -q '^name: sigpilot-cli$'
           tar -C "$stage" -czf "$bundle_root/sigpilot-cli-macos-${{ matrix.arch }}.tar.gz" sigpilot resources
           rm -rf "$stage"

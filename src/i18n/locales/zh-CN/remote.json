@@ -9,6 +9,7 @@
   "urlHint": "填写远端浏览器实际打开的根地址；VPN 可填现场主机的 VPN IP。默认端口 10532。",
   "extraUrls": "附加允许地址（可选，每行一个）",
   "extraUrlsHint": "可同时放行局域网 IP、Tailscale / VPN IP 或本机地址，共享同一监听端口。",
+  "detectLanUrls": "自动检测本机局域网 / VPN 地址",
   "port": "监听端口",
   "permissions": "分享方式与权限",
   "protectedShare": "访问码保护（默认）",

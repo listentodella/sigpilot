@@ -9,6 +9,7 @@
   "urlHint": "Use the exact root URL visitors will open. For VPN, enter the host’s VPN IP. Default port: 10532.",
   "extraUrls": "Additional allowed addresses (optional, one per line)",
   "extraUrlsHint": "Allow multiple LAN, Tailscale / VPN, or loopback addresses on the same listening port.",
+  "detectLanUrls": "Auto-detect LAN / VPN addresses",
   "port": "Listening port",
   "permissions": "Sharing and permissions",
   "protectedShare": "Access code protected (default)",

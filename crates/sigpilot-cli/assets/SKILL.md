@@ -80,6 +80,20 @@ When writing a custom Python HLA for a chip or protocol, prefer SigPilot's nativ
 - Non-`_` keys in `frame.data` automatically populate the UI's collapsible structured fields grid; `_`-prefixed keys (`_markdown`, `_severity`, etc.) stay hidden.
 - Full runnable showcase & authoring spec: `examples/hla/rich-markdown-showcase/` and `docs/hla-authoring-guide.md`.
 
+### 7. Headless Remote Workbench Server (`sigpilot serve`)
+```sh
+# Start over LAN + Tailscale on port 10532 (re-running automatically stops the previous instance)
+sigpilot serve --lan --public --full
+sigpilot serve status --json
+sigpilot serve stop
+
+# Install or remove persistent user service (Linux systemd --user / macOS launchd)
+sigpilot serve install --lan --public --full
+sigpilot serve uninstall
+```
+- Standalone CLI releases embed the remote web UI (`dist/`) directly in the binary; pass `--web-dir <dir>` to override during development.
+- Without `--public`, `sigpilot serve` requires a generated access code printed at startup.
+
 ## Operational Notes
 - **USB permissions (Linux)**: `.deb`/`.rpm` packages and `install-sigpilot-cli.sh` install `/lib/udev/rules.d/70-sigpilot-usb.rules` (or `/etc/udev/rules.d/70-sigpilot-usb.rules`) automatically. On manual installs, run `sudo sigpilot udev install` (covers PXLogic `1a86:5237` & `16c0:05dc`, Saleae `21a9:*` & `0925:3881`, Kingst `77a1:*`).
 - **Saleae cold start**: the first capture after USB plug-in uploads FX3 firmware and FPGA bitstream (~2–3 s); subsequent captures reuse the loaded FPGA (~25 ms overhead).
