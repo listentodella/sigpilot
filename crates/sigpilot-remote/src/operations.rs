@@ -539,13 +539,13 @@ async fn start_capture(
         Err(e) => return failure(StatusCode::BAD_REQUEST, e),
     };
     if !(1..=60_000).contains(&request.settings.duration_ms)
-        || !(1..=64).contains(&request.settings.buffer_size_mb)
+        || !(1..=4096).contains(&request.settings.buffer_size_mb)
         || request.settings.channel_count == 0
         || request.settings.channel_count > 32
         || request.analyzers.len() > 8
         || request.analyzers.iter().any(|a| !safe_settings(a))
     {
-        return failure(StatusCode::BAD_REQUEST,"Remote captures support 1–60000 ms and up to 64 MiB / 32 channels");
+        return failure(StatusCode::BAD_REQUEST,"Remote captures support 1–60000 ms and up to 4096 MiB / 32 channels");
     }
     if let Some(trigger) = &request.protocol_trigger {
         if trigger.max_wait_ms > 60_000 {

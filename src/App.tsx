@@ -332,6 +332,7 @@ import {
 } from "./lib/analogChannels";
 import {
   extensionAnalyzerChoices,
+  extensionRecordFromPackage,
   loadUiExtensions,
   saveUiExtensions,
   UiExtensionRecord,
@@ -724,7 +725,7 @@ function defaultBufferSizeMb(deviceId: string) {
   const bytes = deviceId === DEFAULT_DEVICE_ID || deviceId.toLowerCase().includes("demo")
     ? DEFAULT_DEMO_BUFFER_SIZE_MB
     : DEFAULT_BUFFER_SIZE_MB;
-  return currentRemoteRuntime() ? Math.min(bytes, 64) : bytes;
+  return currentRemoteRuntime() ? Math.min(bytes, 512) : bytes;
 }
 
 function backendCaptureMode(mode: UiRecordingMode): CaptureSettings["mode"] {
@@ -2509,6 +2510,26 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!remote) return;
+    let cancelled = false;
+    void remote.hlaExtensions()
+      .then((packages) => {
+        if (cancelled || packages.length === 0) return;
+        const remoteRecords = packages.map(extensionRecordFromPackage);
+        setExtensions((current) => {
+          const seen = new Set(remoteRecords.map((item) => item.id));
+          return [...remoteRecords, ...current.filter((item) => !seen.has(item.id))];
+        });
+      })
+      .catch((error) => {
+        if (!cancelled) setStartupMessage(`HLA extensions: ${String(error)}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [remote]);
 
   useEffect(() => {
     let cancelled = false;
@@ -9840,6 +9861,7 @@ function SidebarPanelContent({
           onViewportChange={onViewportChange}
           placementActive={Boolean(session.timingMarkerPlacement)}
           sampleRateHz={session.summary?.metadata.sample_rate_hz ?? session.settings.sample_rate_hz}
+          sessionId={session.id}
           totalSamples={session.summary?.metadata.sample_count ?? 0}
           viewportSamples={session.viewportSamples}
         />
@@ -10349,7 +10371,7 @@ function DeviceSettingsPanel({
         </label>
         <MemoryBufferSizeSetter
           bufferSizeMb={session.deviceSettings.bufferSizeMb}
-          maxMb={remote ? 64 : undefined}
+          maxMb={remote ? 4096 : undefined}
           disabled={session.busy || session.readOnly}
           onChange={(bufferSizeMb) => {
             updateDeviceSettings({ bufferSizeMb });
@@ -10509,8 +10531,9 @@ function MemoryBufferSizeSetter({
 }) {
   const { t: deviceT } = useTranslation("device");
   const unit = maxMb === undefined ? 1024 : 1;
+  const minVal = unit === 1024 ? 0.5 : 1;
   const step = unit === 1024 ? 0.5 : 1;
-  const value = Math.max(step, Math.round((bufferSizeMb / unit) * 100) / 100);
+  const value = Math.max(minVal, Math.round((bufferSizeMb / unit) * 100) / 100);
   const [draftValue, setDraftValue] = useState(String(value));
 
   useEffect(() => {
@@ -10519,9 +10542,23 @@ function MemoryBufferSizeSetter({
 
   function setValue(nextValue: number) {
     if (!Number.isFinite(nextValue)) return;
-    const normalizedValue = Math.min(maxMb ?? Infinity, Math.max(step, unit === 1 ? Math.round(nextValue) : Math.round(nextValue * 100) / 100));
+    const normalizedValue = Math.min(maxMb ?? Infinity, Math.max(minVal, unit === 1 ? Math.round(nextValue) : Math.round(nextValue * 100) / 100));
     setDraftValue(String(normalizedValue));
     onChange(Math.round(normalizedValue * unit));
+  }
+
+  function stepValue(direction: -1 | 1) {
+    if (unit === 1024) {
+      setValue(value + direction * 0.5);
+      return;
+    }
+    if (direction > 0) {
+      const delta = value < 64 ? 16 : 64;
+      setValue(value < 16 ? 16 : value + delta);
+    } else {
+      const delta = value <= 64 ? 16 : 64;
+      setValue(Math.max(1, value - delta));
+    }
   }
 
   function commitDraftValue() {
@@ -10539,8 +10576,8 @@ function MemoryBufferSizeSetter({
       <div className="memoryBufferValueSetter">
         <button
           aria-label={deviceT("decreaseMemoryBuffer")}
-          disabled={disabled || value <= step}
-          onClick={() => setValue(value - step)}
+          disabled={disabled || value <= minVal}
+          onClick={() => stepValue(-1)}
           title={deviceT("decreaseMemoryBuffer")}
           type="button"
         >
@@ -10550,7 +10587,7 @@ function MemoryBufferSizeSetter({
           <input
             aria-label={deviceT("memoryBufferSize")}
             disabled={disabled}
-            min={step}
+            min={minVal}
             max={maxMb}
             onBlur={commitDraftValue}
             onChange={(event) => setDraftValue(event.target.value)}
@@ -10570,7 +10607,7 @@ function MemoryBufferSizeSetter({
         <button
           aria-label={deviceT("increaseMemoryBuffer")}
           disabled={disabled || (maxMb !== undefined && value >= maxMb)}
-          onClick={() => setValue(value + step)}
+          onClick={() => stepValue(1)}
           title={deviceT("increaseMemoryBuffer")}
           type="button"
         >

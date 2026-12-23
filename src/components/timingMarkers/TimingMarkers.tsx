@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { nearestDigitalTransition, type WaveformTile } from "../../lib/api";
+import { readFrameState } from "../../lib/frameStore";
 import { useSessionViewport } from "../../lib/useSessionViewport";
 import { resolveWaveformPointerSample } from "../../lib/waveformEdgeSnap";
 import {
@@ -534,16 +535,17 @@ export function TimingMarkersOverlay({
   }
 
   function goToMarkerFromGraphMenu(marker: UiTimingMarker, itemType: TimingMarkerItemType) {
+    const currentSamples = readFrameState(sessionId)?.view.samples ?? viewportSamples;
     if (marker.type === "pair" && itemType === "root") {
       const end = marker.endSample ?? marker.sample;
       onViewportChange(
-        marker.sample + (end - marker.sample) / 2 - viewportSamples / 2,
-        viewportSamples,
+        marker.sample + (end - marker.sample) / 2 - currentSamples / 2,
+        currentSamples,
       );
       return;
     }
     const sample = markerSample(marker, itemType) ?? marker.sample;
-    onViewportChange(sample - viewportSamples / 2, viewportSamples);
+    onViewportChange(sample - currentSamples / 2, currentSamples);
   }
 
   function zoomMarkerPairFromGraphMenu(marker: UiTimingMarker) {
@@ -1011,6 +1013,7 @@ interface TimingMarkersPanelProps {
   onViewportChange: (start: number, samples: number) => void;
   placementActive: boolean;
   sampleRateHz: number;
+  sessionId?: string;
   totalSamples: number;
   viewportSamples: number;
 }
@@ -1031,6 +1034,7 @@ export function TimingMarkersPanel({
   onViewportChange,
   placementActive,
   sampleRateHz,
+  sessionId,
   totalSamples,
   viewportSamples,
 }: TimingMarkersPanelProps) {
@@ -1068,14 +1072,17 @@ export function TimingMarkersPanel({
   }
 
   function goToMarker(marker: UiTimingMarker, itemType: TimingMarkerItemType = "root") {
+    // Keep the authoritative span from the frame loop (same as goToRange / goToAnalyzerFrame),
+    // because the React session prop is frozen while the frame loop owns the viewport.
+    const currentSamples = (sessionId ? readFrameState(sessionId)?.view.samples : undefined) ?? viewportSamples;
     if (marker.type === "pair" && itemType === "root") {
       const start = marker.sample;
       const end = marker.endSample ?? start;
       const center = start + (end - start) / 2;
-      onViewportChange(center - viewportSamples / 2, viewportSamples);
+      onViewportChange(center - currentSamples / 2, currentSamples);
     } else {
       const sample = markerSample(marker, itemType) ?? marker.sample;
-      onViewportChange(sample - viewportSamples / 2, viewportSamples);
+      onViewportChange(sample - currentSamples / 2, currentSamples);
     }
   }
 

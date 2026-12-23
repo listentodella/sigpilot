@@ -409,11 +409,15 @@ export interface HlaDecodeSettings {
 }
 
 export function inspectHlaExtension(manifestPath: string, entryPoint: string): Promise<HlaExtensionMetadata> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.inspectHla(manifestPath, entryPoint);
   if (!isTauriRuntime()) return Promise.reject(new Error("HLA extensions require the desktop runtime; browser preview cannot execute Python."));
   return callBackend("inspect_hla_extension", { manifestPath, entryPoint });
 }
 
 export function cancelHlaDecodes(): Promise<void> {
+  const remote = currentRemoteRuntime();
+  if (remote) return remote.cancelHla();
   if (!isTauriRuntime()) return Promise.reject(new Error("HLA cancellation requires the desktop runtime."));
   return callBackend("cancel_hla_decodes");
 }

@@ -2,9 +2,10 @@ import type {
   AnalyzerDecodeBatchRequest, AnalyzerDecodeFrameSliceRequest, AnalyzerDecodeFrameSliceResult,
   AnalyzerFrameTableRequest, AnalyzerFrameTableWindow, CaptureCallbacks, CaptureMemoryUsage, CaptureProgress,
   CaptureSettings, CaptureSummary, CaptureTriggerMetadata, DemoAnalyzerSettings,
-  GraphFrameRequest, OpenCaptureResult, SaleaeSessionMetadata, SessionView, SigrokDecoderCatalog,
+  GraphFrameRequest, HlaExtensionMetadata, OpenCaptureResult, SaleaeSessionMetadata, SessionView, SigrokDecoderCatalog,
   SigrokDecoderCatalogItem, TrimCaptureRequest, ViewIntent, ViewLimits,
 } from "./api";
+import type { UiExtensionPackage } from "./extensions";
 import type { ProtocolTriggerConfig } from "./protocolTrigger";
 import { RemoteError, remoteId, remoteJson, remoteRequest, sessionPath, type RemoteConnection, type RemoteJob, type RemoteSessions } from "./remote.ts";
 import type { CaptureRef, WorkbenchEvent, WorkbenchSnapshot } from "./workbench";
@@ -238,6 +239,21 @@ export class RemoteRuntime {
     const decoders = (await this.catalogRequest).flatMap((entry) => entry.backend === backend && entry.native ? [entry.native] : []);
     const python_decoder_count = decoders.filter((item) => item.kind === "python").length;
     return { decoders, c_decoder_count: decoders.length - python_decoder_count, python_decoder_count };
+  }
+
+  hlaExtensions(): Promise<UiExtensionPackage[]> {
+    return this.readAnalysis<UiExtensionPackage[]>("/analyzers/hla");
+  }
+
+  inspectHla(manifestPath: string, entryPoint: string): Promise<HlaExtensionMetadata> {
+    return this.readAnalysis<HlaExtensionMetadata>("/analyzers/hla/inspect", {
+      manifest_path: manifestPath,
+      entry_point: entryPoint,
+    });
+  }
+
+  cancelHla(): Promise<void> {
+    return this.request<void>("/analyzers/hla/cancel", {});
   }
 
   slice(id: string, { start, end, ...request }: AnalyzerDecodeFrameSliceRequest, analyzerId = "remote-analyzer") {

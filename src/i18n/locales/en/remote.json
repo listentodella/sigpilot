@@ -120,7 +120,7 @@
   "threshold": "Threshold (V)",
   "start": "Start acquisition",
   "stop": "Stop my acquisition",
-  "acquireLimit": "First release: digital acquisition, up to 64 MiB / 60 seconds, without waiting for a trigger.",
+  "acquireLimit": "Digital acquisition, up to 4096 MiB / 60 seconds, without waiting for a trigger.",
   "permissionMissing": "The host has not allowed this action.",
   "editPermissionMissing": "The host has not enabled capture editing for this browser.",
   "capturePermissionMissing": "The host has not enabled recording or device settings. Workbench editing is a separate permission.",

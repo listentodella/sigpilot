@@ -120,7 +120,7 @@
   "threshold": "阈值（V）",
   "start": "开始采集",
   "stop": "停止我的采集",
-  "acquireLimit": "首版支持数字采集，上限 64 MiB / 60 秒，暂不支持等待触发。",
+  "acquireLimit": "支持数字采集，上限 4096 MiB / 60 秒，暂不支持等待触发。",
   "permissionMissing": "现场主机尚未授予此权限。",
   "editPermissionMissing": "主机未授权此浏览器编辑采集。",
   "capturePermissionMissing": "主机未开放录制和设备设置。笔记、标记等编辑权限单独设置。",

@@ -10,8 +10,9 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use sigpilot_core::{
-    AnalyzerDecodeSettings, DecoderBackendKind, NativeDecodeSettings, NativeOptionValue,
-    SaleaeNativeDecoder, SigrokDecoderCatalogItem, SigrokDecoderOption, SigrokNativeDecoder,
+    hla_backend::HlaDecoder, user_data_dirs, AnalyzerDecodeSettings, DecoderBackendKind,
+    NativeDecodeSettings, NativeOptionValue, SaleaeNativeDecoder, SigrokDecoderCatalogItem,
+    SigrokDecoderOption, SigrokNativeDecoder,
 };
 use sigpilot_file::SaleaeAnalyzerMetadata;
 use sigpilot_graph::{
@@ -31,7 +32,7 @@ use tokio::sync::Semaphore;
 
 const MAX_ANALYZERS: usize = 4;
 const MAX_TRACKS: usize = 32;
-const MAX_CATALOG_ENTRIES: usize = 256;
+const MAX_CATALOG_ENTRIES: usize = 512;
 const MAX_VISIBLE_CATALOG_ENTRIES: usize = 1024;
 const MAX_CACHE_ENTRIES: usize = 12;
 const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
@@ -47,7 +48,7 @@ pub(crate) struct Analysis {
 impl Default for Analysis {
     fn default() -> Self {
         Self {
-            permit: Arc::new(Semaphore::new(1)),
+            permit: Arc::new(Semaphore::new(4)),
             catalog: OnceLock::new(),
             cache: Mutex::default(),
         }
@@ -76,6 +77,11 @@ fn identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn decoder_identifier(value: &str) -> bool {
+    let bare = value.strip_prefix("python:").unwrap_or(value);
+    identifier(bare)
 }
 
 fn label(value: &str) -> bool {
@@ -155,7 +161,7 @@ fn native_catalog_entry(
     backend: DecoderBackendKind,
     prefix: &str,
 ) -> Option<CatalogEntry> {
-    let id = item.id.as_deref().filter(|id| identifier(id))?;
+    let id = item.id.as_deref().filter(|id| decoder_identifier(id))?;
     let mut channel_ids = HashSet::new();
     let channel_count = item.channels.len() + item.optional_channels.len();
     if (item.channels.is_empty() && desktop_protocol(&item, backend).is_none())
@@ -234,22 +240,30 @@ fn discover_catalog() -> Vec<CatalogEntry> {
                     .take(MAX_CATALOG_ENTRIES - catalog.len()),
             );
         }
-        if let Ok(items) = SigrokNativeDecoder::from_env_cached()
-            .and_then(|decoder| decoder.isolated_c_decoder_catalog())
-        {
+        if let Ok(decoder) = SigrokNativeDecoder::from_env_cached() {
+            let items = decoder
+                .decoder_catalog()
+                .map(|catalog| catalog.decoders)
+                .or_else(|_| decoder.isolated_c_decoder_catalog())
+                .unwrap_or_default();
             catalog.extend(
                 items
                     .into_iter()
                     .filter(|item| {
                         matches!(
                             item.runner_status.as_deref(),
-                            Some("verified_sparse_c" | "generic_sparse_c")
+                            Some(
+                                "verified_sparse_c"
+                                    | "generic_sparse_c"
+                                    | "verified_sparse_python"
+                                    | "generic_sparse_python"
+                            )
                         )
                     })
                     .filter_map(|item| {
                         native_catalog_entry(item, DecoderBackendKind::SigrokNative, "sigrok")
                     })
-                    .take(MAX_CATALOG_ENTRIES - catalog.len()),
+                    .take(MAX_CATALOG_ENTRIES.saturating_sub(catalog.len())),
             );
         }
     }
@@ -368,6 +382,150 @@ fn encode(value: impl Serialize) -> ApiResult<Vec<u8>> {
         ));
     }
     Ok(body)
+}
+
+#[derive(Clone, Serialize)]
+struct HlaExtensionPackage {
+    path: String,
+    manifest: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    readme: Option<String>,
+}
+
+fn discover_hla_extensions() -> Vec<HlaExtensionPackage> {
+    let mut seen_dirs = HashSet::new();
+    let mut packages = Vec::new();
+    for data_dir in user_data_dirs() {
+        let store = data_dir.join("hlas");
+        let Ok(entries) = std::fs::read_dir(&store) else {
+            continue;
+        };
+        let mut dirs: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let manifest_path = dir.join("extension.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let canonical = std::fs::canonicalize(&manifest_path).unwrap_or(manifest_path);
+            let canonical_str = canonical.to_string_lossy().into_owned();
+            if !seen_dirs.insert(canonical_str.clone()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&canonical) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let has_hla = manifest
+                .get("extensions")
+                .and_then(Value::as_object)
+                .is_some_and(|exts| {
+                    exts.values().any(|feature| {
+                        feature.get("type").and_then(Value::as_str) == Some("HighLevelAnalyzer")
+                            && feature
+                                .get("entryPoint")
+                                .and_then(Value::as_str)
+                                .is_some_and(|ep| !ep.is_empty())
+                    })
+                });
+            if !has_hla {
+                continue;
+            }
+            let readme = ["README.md", "readme.md", "README.txt"]
+                .into_iter()
+                .find_map(|name| std::fs::read_to_string(dir.join(name)).ok());
+            packages.push(HlaExtensionPackage {
+                path: canonical_str,
+                manifest,
+                readme,
+            });
+        }
+    }
+    packages
+}
+
+fn is_installed_hla(manifest_path: &str, entry_point: &str) -> bool {
+    let Ok(requested) = std::fs::canonicalize(manifest_path) else {
+        return false;
+    };
+    let requested_str = requested.to_string_lossy();
+    discover_hla_extensions().into_iter().any(|pkg| {
+        pkg.path == requested_str
+            && pkg
+                .manifest
+                .get("extensions")
+                .and_then(Value::as_object)
+                .is_some_and(|exts| {
+                    exts.values().any(|feature| {
+                        feature.get("type").and_then(Value::as_str) == Some("HighLevelAnalyzer")
+                            && feature.get("entryPoint").and_then(Value::as_str)
+                                == Some(entry_point)
+                    })
+                })
+    })
+}
+
+async fn hla_extensions(State(service): State<Arc<Service>>) -> Response {
+    run(service, |_| encode(discover_hla_extensions())).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectHlaRequest {
+    manifest_path: String,
+    entry_point: String,
+}
+
+async fn inspect_hla(State(service): State<Arc<Service>>, body: Bytes) -> Response {
+    let input = match parse::<InspectHlaRequest>(&body) {
+        Ok(input) => input,
+        Err((status, message)) => return failure(status, message),
+    };
+    if !is_installed_hla(&input.manifest_path, &input.entry_point) {
+        return failure(StatusCode::BAD_REQUEST, invalid_settings().1);
+    }
+    run(service, move |_| {
+        let settings = serde_json::from_value(serde_json::json!({
+            "manifest_path": input.manifest_path,
+            "entry_point": input.entry_point,
+            "settings": {},
+            "upstream_id": "inspect-only",
+            "upstream": {
+                "protocol": "Uart",
+                "settings": {
+                    "channel": 0,
+                    "baud_rate": 115200,
+                    "inverted": false,
+                    "data_bits": 8,
+                    "stop_bits": 1,
+                    "parity": "none",
+                    "msb_first": false
+                }
+            }
+        }))
+        .map_err(|_| invalid_settings())?;
+        let metadata = HlaDecoder::discover()
+            .and_then(|decoder| decoder.inspect(&settings))
+            .map_err(|_| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Host could not inspect HLA extension",
+                )
+            })?;
+        encode(metadata)
+    })
+    .await
+}
+
+async fn cancel_hla() -> Response {
+    HlaDecoder::cancel_all();
+    ([(header::CONTENT_TYPE, "application/json")], r#"{"ok":true}"#).into_response()
 }
 
 async fn catalog(State(service): State<Arc<Service>>) -> Response {
@@ -699,7 +857,32 @@ fn desktop_analyzer(
     settings: AnalyzerDecodeSettings,
 ) -> ApiResult<Analyzer> {
     match settings {
-        AnalyzerDecodeSettings::Hla(_) => Err(invalid_settings()),
+        AnalyzerDecodeSettings::Hla(mut hla) => {
+            hla.validate().map_err(|_| invalid_settings())?;
+            if !is_installed_hla(&hla.manifest_path, &hla.entry_point) {
+                return Err(invalid_settings());
+            }
+            let upstream = desktop_analyzer(
+                service,
+                context,
+                String::new(),
+                String::new(),
+                DecoderBackendKind::SaleaeNative,
+                (*hla.upstream).clone(),
+            )?;
+            *hla.upstream = upstream.request.settings;
+            Ok(Analyzer {
+                tracks: upstream.tracks,
+                channels: upstream.channels,
+                request: AnalyzerFrameTableRequest {
+                    analyzer_id: id,
+                    analyzer_name: name,
+                    backend: DecoderBackendKind::SaleaeNative,
+                    settings: AnalyzerDecodeSettings::Hla(hla),
+                    display_radix: "hex".into(),
+                },
+            })
+        }
         AnalyzerDecodeSettings::Native(mut settings) => {
             let catalog = service.analysis.catalog.get_or_init(discover_catalog);
             let entries = catalog
@@ -778,47 +961,76 @@ pub(crate) fn render_desktop_tracks(
     requests: Vec<AnalyzerRenderRequest>,
     waveform: &WaveformRequest,
 ) -> Vec<AnalyzerRenderResult> {
-    requests
-        .into_iter()
-        .map(|request| {
-            let id = request.analyzer_id;
-            let tracks = desktop_analyzer(
-                service,
-                context,
-                id.clone(),
-                String::new(),
-                request.backend,
-                request.settings,
-            )
-            .and_then(|analyzer| {
+    let Ok(session) = service
+        .workbench
+        .existing_session(&context.capture.session_id)
+    else {
+        return requests
+            .into_iter()
+            .map(|request| AnalyzerRenderResult {
+                analyzer_id: request.analyzer_id,
+                tracks: Vec::new(),
+                error: Some("Capture changed; refresh the host snapshot".into()),
+            })
+            .collect();
+    };
+    let mut results = vec![None; requests.len()];
+    let mut valid_indices = Vec::new();
+    let mut valid_requests = Vec::new();
+    for (index, mut request) in requests.into_iter().enumerate() {
+        let id = request.analyzer_id.clone();
+        match desktop_analyzer(
+            service,
+            context,
+            id.clone(),
+            String::new(),
+            request.backend,
+            request.settings,
+        ) {
+            Ok(analyzer) => {
                 if !request.tracks.iter().all(|track| {
                     analyzer.channels.contains(&track.channel) && track.role.len() <= 128
                 }) {
-                    return Err(invalid_settings());
+                    results[index] = Some(AnalyzerRenderResult {
+                        analyzer_id: id,
+                        tracks: Vec::new(),
+                        error: Some(invalid_settings().1.into()),
+                    });
+                    continue;
                 }
-                decoded(service, &context.capture, &analyzer)?
-                    .render_tracks(&request.tracks, waveform)
-                    .map_err(|_| {
-                        (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "Host could not render analyzer tracks",
-                        )
-                    })
-            });
-            match tracks {
-                Ok(tracks) => AnalyzerRenderResult {
-                    analyzer_id: id,
-                    tracks,
-                    error: None,
-                },
-                Err((_, error)) => AnalyzerRenderResult {
+                request.backend = analyzer.request.backend;
+                request.settings = analyzer.request.settings;
+                valid_indices.push(index);
+                valid_requests.push(request);
+            }
+            Err((_, error)) => {
+                results[index] = Some(AnalyzerRenderResult {
                     analyzer_id: id,
                     tracks: Vec::new(),
                     error: Some(error.into()),
-                },
+                });
             }
-        })
-        .collect()
+        }
+    }
+    if !valid_requests.is_empty() {
+        match session.graph.render_analyzers(&valid_requests, waveform) {
+            Ok(rendered) => {
+                for (index, item) in valid_indices.into_iter().zip(rendered) {
+                    results[index] = Some(item);
+                }
+            }
+            Err(_) => {
+                for (index, request) in valid_indices.into_iter().zip(valid_requests) {
+                    results[index] = Some(AnalyzerRenderResult {
+                        analyzer_id: request.analyzer_id,
+                        tracks: Vec::new(),
+                        error: Some("Host could not render analyzer tracks".into()),
+                    });
+                }
+            }
+        }
+    }
+    results.into_iter().flatten().collect()
 }
 
 pub(crate) fn sanitize_metadata(
@@ -826,7 +1038,9 @@ pub(crate) fn sanitize_metadata(
     context: &CaptureContext,
     metadata: &mut SaleaeAnalyzerMetadata,
 ) -> ApiResult<()> {
+    let mut validated_hla = false;
     if let Some(settings) = metadata.decode_settings.take() {
+        validated_hla = matches!(settings, AnalyzerDecodeSettings::Hla(_));
         let validated = desktop_analyzer(
             service,
             context,
@@ -851,6 +1065,17 @@ pub(crate) fn sanitize_metadata(
     ] {
         if let Some(value) = metadata.saleae_metadata.get(key) {
             details.insert(key.into(), value.clone());
+        }
+    }
+    if validated_hla {
+        if let Some(hla_meta) = metadata.saleae_metadata.get("hla") {
+            let manifest_path = hla_meta.get("manifestPath").and_then(Value::as_str);
+            let entry_point = hla_meta.get("entryPoint").and_then(Value::as_str);
+            if let (Some(manifest_path), Some(entry_point)) = (manifest_path, entry_point) {
+                if is_installed_hla(manifest_path, entry_point) {
+                    details.insert("hla".into(), hla_meta.clone());
+                }
+            }
         }
     }
     metadata.saleae_metadata = details.into();
@@ -947,7 +1172,11 @@ async fn desktop_query(
     };
     run(service, move |service| {
         let context = check_capture(service, &id, &input.capture)?;
-        let setup = |request: AnalyzerFrameTableRequest| {
+        let session = service
+            .workbench
+            .existing_session(&id)
+            .map_err(|_| capture_changed())?;
+        let validate = |request: AnalyzerFrameTableRequest| -> ApiResult<AnalyzerFrameTableRequest> {
             if !identifier(&request.analyzer_id)
                 || request.analyzer_name.len() > 640
                 || request.display_radix.len() > 64
@@ -963,8 +1192,13 @@ async fn desktop_query(
                 request.settings,
             )?;
             analyzer.request.display_radix = request.display_radix;
-            let frames = decoded(service, &input.capture, &analyzer)?;
-            Ok((analyzer.request, frames))
+            Ok(analyzer.request)
+        };
+        let decode_failed = |_| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Host decoder could not decode this capture with these settings",
+            )
         };
         let page_valid = |start: usize, end: usize| end >= start && end - start <= 1024;
         let result = match input.query {
@@ -973,8 +1207,16 @@ async fn desktop_query(
                 start,
                 end,
             } if page_valid(start, end) => {
-                let (_, frames) = setup(request)?;
-                let (count, rows) = frames.frame_slice(start, end);
+                let request = validate(request)?;
+                let (count, rows) = session
+                    .graph
+                    .decode_frame_slice_with_backend(
+                        &request.settings,
+                        request.backend,
+                        start,
+                        end,
+                    )
+                    .map_err(decode_failed)?;
                 encode(serde_json::json!({"frame_count": count, "frames": rows}))
             }
             DesktopQuery::Table {
@@ -983,18 +1225,21 @@ async fn desktop_query(
                 start,
                 end,
             } if requests.len() <= 32 && query.len() <= 512 && page_valid(start, end) => {
-                let sources = requests
+                let validated = requests
                     .into_iter()
-                    .map(setup)
+                    .map(validate)
                     .collect::<ApiResult<Vec<_>>>()?;
-                encode(PreparedAnalyzerFrames::table_window(
-                    sources
-                        .iter()
-                        .map(|(request, frames)| (request, frames.as_ref())),
-                    &query,
-                    start,
-                    end,
-                ))
+                let window = if query.is_empty() {
+                    session
+                        .graph
+                        .decode_frame_table_window(&validated, start, end)
+                } else {
+                    session
+                        .graph
+                        .decode_frame_table_search_window(&validated, &query, start, end)
+                }
+                .map_err(decode_failed)?;
+                encode(window)
             }
             _ => Err(invalid_settings()),
         };
@@ -1305,6 +1550,9 @@ pub(crate) async fn legacy_decode(
 pub(crate) fn router() -> Router<Arc<Service>> {
     Router::new()
         .route("/analyzers/catalog", get(catalog))
+        .route("/analyzers/hla", get(hla_extensions))
+        .route("/analyzers/hla/inspect", post(inspect_hla))
+        .route("/analyzers/hla/cancel", post(cancel_hla))
         .route("/sessions/{id}/analysis/tracks", post(tracks))
         .route("/sessions/{id}/analysis/results", post(results))
         .route("/sessions/{id}/analysis/query", post(desktop_query))

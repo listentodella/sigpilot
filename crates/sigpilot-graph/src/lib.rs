@@ -3827,7 +3827,7 @@ impl GraphSession {
         }
     }
 
-    fn render_analyzers(
+    pub fn render_analyzers(
         &self,
         requests: &[AnalyzerRenderRequest],
         waveform: &WaveformRequest,
