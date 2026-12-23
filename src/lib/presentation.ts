@@ -58,13 +58,16 @@ export function applyCapturePresentation(
   capture: CaptureRef,
   status: PresentationStatus,
   submitted?: CapturePresentation,
+  force = false,
 ): UiSession {
   const snapshot = session.workbenchSnapshot;
   const previous = snapshot && sameCapture(snapshot.context, capture) ? snapshot.presentation : undefined;
-  if (previous && BigInt(previous.revision) > BigInt(status.revision)) return session;
-  if (previous?.revision === status.revision && !submitted) return session;
+  if (!force) {
+    if (previous && BigInt(previous.revision) > BigInt(status.revision)) return session;
+    if (previous?.revision === status.revision && !submitted) return session;
+  }
 
-  const base = submitted ?? previous?.value;
+  const base = force ? undefined : (submitted ?? previous?.value);
   const draft = capturePresentation(session);
   const incoming = status.value;
   const layout = base && layoutKey(draft.layout) !== layoutKey(base.layout) ? draft.layout : incoming.layout;

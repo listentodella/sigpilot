@@ -7,6 +7,7 @@ import {
   configureRemote,
   readRemoteSetup,
   revokeRemoteClient,
+  transferRemoteSessionControl,
   type RemoteSettings,
   type RemoteSetup,
 } from "../lib/remote";
@@ -95,6 +96,18 @@ export function RemoteSettingsPanel() {
     setBusy(true);
     try {
       await revokeRemoteClient(id);
+      setSetup(await readRemoteSetup());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function transferControl(sessionId: string, targetClientId: string | null) {
+    setBusy(true);
+    setError("");
+    try {
+      await transferRemoteSessionControl(sessionId, targetClientId);
       setSetup(await readRemoteSetup());
     } catch (e) {
       setError(String(e));
@@ -344,18 +357,57 @@ export function RemoteSettingsPanel() {
             <p className="mcpHint">{t(activePublicShare ? "publicAuthorizationHint" : "authorizationHint")}</p>
           </section>
           <section className="mcpSetupCard">
-            <h4>{t(activePublicShare ? "publicClients" : "clients")}</h4>
+            <h4>
+              {t(activePublicShare ? "publicClients" : "clients")}
+              {setup?.status.clients.length ? ` (${setup.status.clients.length})` : ""}
+            </h4>
             {!setup?.status.clients.length && (
               <p className="mcpHint">{t(activePublicShare ? "noPublicClients" : "noClients")}</p>
             )}
             {setup?.status.clients.map((client) => (
               <div className="mcpAuthorizedClient" key={client.id}>
-                <span>{activePublicShare ? t("publicClient") : client.name}</span>
+                <span>
+                  <span className={`remotePresenceDot ${client.online === false ? "offline" : "online"}`} />
+                  {client.name}
+                  {client.online === false && <small className="remoteClientMeta"> · {t("collabOfflineBadge")}</small>}
+                </span>
                 <button disabled={busy} onClick={() => void revoke(client.id)}>
                   {t("revoke")}
                 </button>
               </div>
             ))}
+            {Boolean(setup?.status.session_controls?.length) && (
+              <>
+                <h5 className="remoteSubHeading">{t("collabSessionControlTitle")}</h5>
+                {setup?.status.session_controls?.map((entry) => (
+                  <div className="mcpAuthorizedClient remoteControlRow" key={entry.session_id}>
+                    <span className="remoteControlSessionId" title={entry.session_id}>
+                      <code>{entry.session_id}</code>
+                      <small className="remoteClientMeta">
+                        {entry.controller_name ?? t("collabUnassigned")}
+                      </small>
+                    </span>
+                    <div className="remoteControlActions">
+                      <select
+                        aria-label={entry.session_id}
+                        disabled={busy}
+                        value={entry.controller_id ?? ""}
+                        onChange={(e) =>
+                          void transferControl(entry.session_id, e.target.value ? e.target.value : null)
+                        }
+                      >
+                        <option value="">{t("collabUnassigned")}</option>
+                        {setup.status.clients.map((client) => (
+                          <option key={client.id} value={client.id}>
+                            {client.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
           </section>
         </>
       )}

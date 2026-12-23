@@ -139,27 +139,37 @@ fn annotation(snapshot: &Value, id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn only_one_browser_grant_survives_a_login_race() {
+async fn multiple_browsers_are_admitted_up_to_capacity_and_logout_frees_a_slot() {
     let fixture = Fixture::new(true, true).await;
     assert_eq!(fixture.call("/api/v1/connection", "", None).await.0, 401);
     assert_eq!(fixture.call("/api/v1/connection", "", Some(json!({}))).await.0, 403);
-    let login = |name| fixture.http.post(format!("{}/api/v1/login", fixture.url))
+    let login = |name: &str| fixture.http.post(format!("{}/api/v1/login", fixture.url))
         .header("origin", &fixture.url).header("x-sigpilot-remote", "1")
         .body(json!({"code":fixture.server.status().access_code,"name":name}).to_string()).send();
     let (first, second) = tokio::join!(login("first"), login("second"));
     let (first, second) = (first.unwrap(), second.unwrap());
-    let (accepted, rejected) = if first.status() == 200 { (first, second) } else { (second, first) };
-    assert_eq!(accepted.status(), 200);
-    assert_eq!(rejected.status(), 409);
-    assert!(!rejected.headers().contains_key("set-cookie"));
-    let cookie = accepted.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
-    let original: Value = serde_json::from_slice(&accepted.bytes().await.unwrap()).unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(second.status(), 200);
+    let cookie = first.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let original: Value = serde_json::from_slice(&first.bytes().await.unwrap()).unwrap();
     let (status, connection) = fixture.call("/api/v1/connection", &cookie, None).await;
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_slice::<Value>(&connection).unwrap(), original);
     let (status, repeat) = fixture.call("/api/v1/login", &cookie, Some(json!({"code":fixture.server.status().access_code,"name":"same"}))).await;
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_slice::<Value>(&repeat).unwrap(), original);
+
+    // Fill remaining slots up to MAX_CLIENTS (8), then verify 9th is rejected with 409.
+    for i in 2..sigpilot_remote::MAX_CLIENTS {
+        let name = format!("extra-{i}");
+        let resp = login(&name).await.unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    let overflow = login("overflow").await.unwrap();
+    assert_eq!(overflow.status(), 409);
+    assert!(!overflow.headers().contains_key("set-cookie"));
+
+    // Logging out the first browser frees a slot for a new browser.
     assert_eq!(fixture.call("/api/v1/logout", &cookie, Some(json!({}))).await.0, 200);
     let next = fixture.login("next").await;
     assert_ne!(cookie, next);
@@ -167,7 +177,7 @@ async fn only_one_browser_grant_survives_a_login_race() {
 }
 
 #[tokio::test]
-async fn public_read_only_share_admits_one_anonymous_browser_without_edit_permissions() {
+async fn public_read_only_share_admits_multiple_browsers_without_edit_permissions() {
     let fixture = Fixture::with_share_mode(false, false, ShareMode::Public).await;
     let connection = "/api/v1/connection";
     let url = format!("{}{connection}", fixture.url);
@@ -191,20 +201,20 @@ async fn public_read_only_share_admits_one_anonymous_browser_without_edit_permis
         .send();
     let (first, second) = tokio::join!(connect(), connect());
     let (first, second) = (first.unwrap(), second.unwrap());
-    let (accepted, rejected) = if first.status() == 200 { (first, second) } else { (second, first) };
-    assert_eq!(accepted.status(), 200);
-    assert_eq!(rejected.status(), 409);
-    assert!(!rejected.headers().contains_key("set-cookie"));
-    let cookie_header = accepted.headers()["set-cookie"].to_str().unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(second.status(), 200);
+    let cookie_header = first.headers()["set-cookie"].to_str().unwrap();
     assert!(cookie_header.contains("HttpOnly; SameSite=Strict"));
     let cookie = cookie_header.split(';').next().unwrap().to_owned();
-    let guest: Value = serde_json::from_slice(&accepted.bytes().await.unwrap()).unwrap();
+    let cookie_b = second.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let guest: Value = serde_json::from_slice(&first.bytes().await.unwrap()).unwrap();
     let id = guest["client"]["id"].as_str().unwrap();
     assert_eq!(guest, json!({"client":guest["client"],"share_mode":"public_view","can_edit":false,"can_capture":false}));
     let (status, resumed) = fixture.call(connection, &cookie, None).await;
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_slice::<Value>(&resumed).unwrap(), guest);
     assert_eq!(fixture.snapshot(&cookie).await["context"]["session_id"], "demo");
+    assert_eq!(fixture.snapshot(&cookie_b).await["context"]["session_id"], "demo");
     for path in [
         "/api/v1/sessions/demo/presentation",
         "/api/v1/sessions/demo/annotations",
@@ -219,8 +229,10 @@ async fn public_read_only_share_admits_one_anonymous_browser_without_edit_permis
     ] {
         assert_eq!(fixture.call(path, &cookie, Some(json!({}))).await.0, 403, "{path}");
     }
+    // Revoking browser A does not disconnect browser B.
     fixture.server.revoke(id);
     assert_eq!(fixture.call("/api/v1/sessions", &cookie, None).await.0, 401);
+    assert_eq!(fixture.call("/api/v1/sessions", &cookie_b, None).await.0, 200);
     assert_eq!(connect().await.unwrap().status(), 200);
 }
 
@@ -777,6 +789,216 @@ async fn authorization_permissions_origin_and_resource_budgets() {
     f.server
         .revoke(connection["client"]["id"].as_str().unwrap());
     assert_eq!(f.call("/api/v1/sessions", &a, None).await.0, 401);
+}
+
+#[tokio::test]
+async fn multi_browser_session_control_handoff_viewports_and_independent_capture() {
+    let f = Fixture::new(true, true).await;
+    let a = f.login("Alice").await;
+    let b = f.login("Bob").await;
+
+    // Alice lists sessions first and automatically becomes controller of host session "demo".
+    let (status, body) = f.call("/api/v1/sessions", &a, None).await;
+    assert_eq!(status, 200);
+    let sessions_a: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(sessions_a["sessions"][0]["id"], "demo");
+    assert_eq!(sessions_a["sessions"][0]["controlled_by_me"], true);
+    assert_eq!(sessions_a["sessions"][0]["controller"]["name"], "Alice");
+    assert_eq!(sessions_a["clients"].as_array().unwrap().len(), 2);
+
+    // Bob lists sessions and sees Alice controls "demo".
+    let (status, body) = f.call("/api/v1/sessions", &b, None).await;
+    assert_eq!(status, 200);
+    let sessions_b: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(sessions_b["sessions"][0]["controlled_by_me"], false);
+    assert_eq!(sessions_b["sessions"][0]["controller"]["name"], "Alice");
+
+    let (_, conn_a_bytes) = f.call("/api/v1/connection", &a, None).await;
+    let conn_a: Value = serde_json::from_slice(&conn_a_bytes).unwrap();
+    let a_id = conn_a["client"]["id"].as_str().unwrap().to_string();
+    let (_, conn_b_bytes) = f.call("/api/v1/connection", &b, None).await;
+    let conn_b: Value = serde_json::from_slice(&conn_b_bytes).unwrap();
+    let b_id = conn_b["client"]["id"].as_str().unwrap().to_string();
+
+    // Independent viewports: Alice zooms/pans without affecting Bob's viewport.
+    let snap_a = f.snapshot(&a).await;
+    let snap_b = f.snapshot(&b).await;
+    let (s, view_a) = f
+        .call(
+            "/api/v1/sessions/demo/view",
+            &a,
+            Some(json!({"capture": capture(&snap_a), "action": {"kind": "gesture", "intent": {"kind": "set", "start_sample": 100.0, "samples": 400.0}}})),
+        )
+        .await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&view_a));
+    let (s, view_b) = f
+        .call(
+            "/api/v1/sessions/demo/view",
+            &b,
+            Some(json!({"capture": capture(&snap_b), "action": {"kind": "gesture", "intent": {"kind": "set", "start_sample": 2000.0, "samples": 900.0}}})),
+        )
+        .await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&view_b));
+    let view_a_val: Value = serde_json::from_slice(&view_a).unwrap();
+    let view_b_val: Value = serde_json::from_slice(&view_b).unwrap();
+    assert_ne!(view_a_val["start_sample"], view_b_val["start_sample"]);
+
+    // Non-controller Bob is rejected (403) on shared writes (annotations, presentation, analyzers).
+    assert_eq!(
+        f.call("/api/v1/sessions/demo/annotations", &b, Some(annotation(&snap_b, "bob-blocked")))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        f.call(
+            "/api/v1/sessions/demo/presentation",
+            &b,
+            Some(json!({
+                "capture": capture(&snap_b),
+                "expected_presentation_revision": snap_b["context"]["presentation_revision"],
+                "presentation": { "name": "Bob Blocked", "notes": "", "channel_order": [], "hidden_channels": [], "channel_labels": {}, "channel_heights": {} }
+            }))
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        f.call(
+            "/api/v1/sessions/demo/analysis/configuration",
+            &b,
+            Some(json!({
+                "capture": capture(&snap_b),
+                "expected_analyzer_revision": snap_b["context"]["analyzer_revision"],
+                "analyzers": []
+            }))
+        )
+        .await
+        .0,
+        403
+    );
+
+    // Controller Alice can write annotations normally.
+    assert_eq!(
+        f.call("/api/v1/sessions/demo/annotations", &a, Some(annotation(&snap_a, "alice-ok")))
+            .await
+            .0,
+        200
+    );
+
+    // Bob cannot directly claim while Alice is online (409).
+    assert_eq!(f.call("/api/v1/sessions/demo/control/claim", &b, Some(json!({}))).await.0, 409);
+
+    // Bob requests control -> Alice denies -> Alice retains control.
+    let (s, req_body) = f.call("/api/v1/sessions/demo/control/request", &b, Some(json!({}))).await;
+    assert_eq!(s, 200);
+    let req_val: Value = serde_json::from_slice(&req_body).unwrap();
+    assert_eq!(req_val["granted"], false);
+    assert_eq!(req_val["control"]["pending_request"]["requester_id"], b_id);
+
+    let (s, deny_body) = f
+        .call("/api/v1/sessions/demo/control/respond", &a, Some(json!({"approve": false, "requester_id": b_id})))
+        .await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&deny_body));
+    let deny_val: Value = serde_json::from_slice(&deny_body).unwrap();
+    assert_eq!(deny_val["approved"], false);
+    assert_eq!(deny_val["control"]["controller_id"], a_id);
+
+    // Bob requests again -> Alice approves -> Bob now controls "demo", Alice is blocked (403).
+    assert_eq!(f.call("/api/v1/sessions/demo/control/request", &b, Some(json!({}))).await.0, 200);
+    let (s, approve_body) = f
+        .call("/api/v1/sessions/demo/control/respond", &a, Some(json!({"approve": true})))
+        .await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&approve_body));
+    let approve_val: Value = serde_json::from_slice(&approve_body).unwrap();
+    assert_eq!(approve_val["approved"], true);
+    assert_eq!(approve_val["control"]["controller_id"], b_id);
+
+    let snap_b2 = f.snapshot(&b).await;
+    assert_eq!(
+        f.call(
+            "/api/v1/sessions/demo/annotations",
+            &a,
+            Some(json!({"capture": capture(&snap_b2), "expected_annotation_revision": snap_b2["context"]["annotation_revision"], "request_id": "alice-blocked-now", "operations": [{"op": "create", "id": "at-six", "annotation": {"kind": "timing_point", "sample": "6", "title": "blocked", "color": "#e6b35a"}}]}))
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        f.call(
+            "/api/v1/sessions/demo/annotations",
+            &b,
+            Some(json!({"capture": capture(&snap_b2), "expected_annotation_revision": snap_b2["context"]["annotation_revision"], "request_id": "bob-now-controller", "operations": [{"op": "create", "id": "at-six", "annotation": {"kind": "timing_point", "sample": "6", "title": "bob synced", "color": "#e6b35a"}}]}))
+        )
+        .await
+        .0,
+        200
+    );
+
+    // Bob renames himself; controller name updates immediately.
+    let (s, rename_body) = f.call("/api/v1/client/name", &b, Some(json!({"name": "Bob-Lab"}))).await;
+    assert_eq!(s, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&rename_body).unwrap()["client"]["name"], "Bob-Lab");
+    let (_, sessions_after_rename) = f.call("/api/v1/sessions", &a, None).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sessions_after_rename).unwrap()["sessions"][0]["controller"]["name"],
+        "Bob-Lab"
+    );
+
+    // Push-transfer back to Alice, then Alice releases control, then Bob claims directly.
+    assert_eq!(
+        f.call("/api/v1/sessions/demo/control/transfer", &b, Some(json!({"target_client_id": a_id}))).await.0,
+        200
+    );
+    assert_eq!(f.call("/api/v1/sessions/demo/control/release", &a, Some(json!({}))).await.0, 200);
+    assert_eq!(f.call("/api/v1/sessions/demo/control/claim", &b, Some(json!({}))).await.0, 200);
+
+    // Host arbitration transfers control back to Alice.
+    f.server.transfer_session_control("demo", Some(&a_id)).unwrap();
+    let (_, sessions_after_host) = f.call("/api/v1/sessions", &a, None).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sessions_after_host).unwrap()["sessions"][0]["controlled_by_me"],
+        true
+    );
+
+    // While Alice controls "demo", Bob can still start a NEW independent capture session on idle hardware.
+    let (s, start_body) = f
+        .call(
+            "/api/v1/captures",
+            &b,
+            Some(json!({"settings": support::Demo::settings()})),
+        )
+        .await;
+    assert_eq!(s, 202, "{}", String::from_utf8_lossy(&start_body));
+    let job: Value = serde_json::from_slice(&start_body).unwrap();
+    let bob_session = job["session_id"].as_str().unwrap().to_string();
+
+    // Wait for Bob's capture to finish and verify Bob controls his new session while Alice still controls "demo".
+    for _ in 0..50 {
+        let (_, body) = f.call("/api/v1/sessions", &b, None).await;
+        let state: Value = serde_json::from_slice(&body).unwrap();
+        let done = state["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == bob_session && s["finalized"] == true);
+        if done {
+            let demo_s = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "demo").unwrap();
+            let bob_s = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == bob_session).unwrap();
+            assert_eq!(demo_s["controlled_by_me"], false);
+            assert_eq!(demo_s["controller"]["id"], a_id);
+            assert_eq!(bob_s["controlled_by_me"], true);
+            assert_eq!(bob_s["owned"], true);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+
+    // Logging out Alice auto-releases her control on "demo" so Bob can claim it immediately.
+    assert_eq!(f.call("/api/v1/logout", &a, Some(json!({}))).await.0, 200);
+    assert_eq!(f.call("/api/v1/sessions/demo/control/claim", &b, Some(json!({}))).await.0, 200);
 }
 
 #[tokio::test]

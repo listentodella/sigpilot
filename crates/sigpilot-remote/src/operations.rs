@@ -1,4 +1,4 @@
-use crate::{auth::Client, failure, response, result, CaptureJob, Service};
+use crate::{auth::Client, failure, response, result, CaptureJob, ControlRequest, Service, SessionControl};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
@@ -16,12 +16,37 @@ use sigpilot_workbench::{
     presentation::{SetPresentationRequest, MAX_PRESENTATION_REQUEST_BYTES},
     AnnotationSource, Caller, CaptureContext, WorkbenchError,
 };
-use std::{collections::HashMap, io::Read, sync::Arc};
+use std::{
+    collections::HashMap,
+    io::Read,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn devices_conflict(a: &str, b: &str) -> bool {
+    a == b || a.is_empty() || b.is_empty()
+}
 
 #[derive(Default)]
 pub(crate) struct Viewports {
-    owner: String,
-    entries: HashMap<String, (String, Arc<GraphViewport>)>,
+    entries: HashMap<(String, String), (String, Arc<GraphViewport>)>,
+}
+
+impl Viewports {
+    pub(crate) fn remove_client(&mut self, client_id: &str) {
+        self.entries.retain(|(cid, _), _| cid != client_id);
+    }
+
+    pub(crate) fn remove_session(&mut self, session_id: &str) {
+        self.entries.retain(|(_, sid), _| sid != session_id);
+    }
 }
 
 fn viewport(s: &Service, client: &Client, reference: &CaptureRef) -> Result<Arc<GraphViewport>, String> {
@@ -30,14 +55,18 @@ fn viewport(s: &Service, client: &Client, reference: &CaptureRef) -> Result<Arc<
         return Err("Browser authorization was revoked".into());
     }
     let mut viewports = s.viewports.lock().unwrap();
-    if viewports.owner != client.id {
-        viewports.owner.clone_from(&client.id);
-        viewports.entries.clear();
+    let key = (client.id.clone(), reference.session_id.clone());
+    if !viewports.entries.contains_key(&key) {
+        let client_count = viewports
+            .entries
+            .keys()
+            .filter(|(cid, _)| cid == &client.id)
+            .count();
+        if client_count >= 64 {
+            return Err("Too many remote viewports".into());
+        }
     }
-    if viewports.entries.len() >= 64 && !viewports.entries.contains_key(&reference.session_id) {
-        return Err("Too many remote viewports".into());
-    }
-    let entry = viewports.entries.entry(reference.session_id.clone()).or_default();
+    let entry = viewports.entries.entry(key).or_default();
     if entry.0 != reference.capture_id {
         *entry = (reference.capture_id.clone(), Arc::default());
     }
@@ -81,8 +110,37 @@ fn capture(s: &Service, id: &str, expected: &CaptureRef) -> Result<CaptureContex
     Ok(current)
 }
 async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Client>) -> Response {
-    let owners = s.owners.lock().unwrap().clone();
-    let values = s.workbench.session_ids().into_iter().filter_map(|id| {
+    s.prune_stale_controllers();
+    let session_ids = s.workbench.session_ids();
+    let remote_sessions = s.remote_sessions.lock().unwrap().clone();
+    let can_control = s.settings.can_edit || s.settings.can_capture;
+    let mut newly_assigned = Vec::<(String, SessionControl)>::new();
+    let controls_snapshot = {
+        let mut controls = s.session_controls.lock().unwrap();
+        // Prune control entries for sessions that no longer exist in the workbench.
+        controls.retain(|sid, _| session_ids.iter().any(|existing| existing == sid));
+        if can_control {
+            for id in &session_ids {
+                // Only auto-assign sessions that have never been claimed yet (e.g. initial host sessions).
+                // Explicitly released or timed-out sessions keep an entry with controller_id: None
+                // so another browser must click Claim (avoiding silently wiping their local scratchpad).
+                if !controls.contains_key(id) {
+                    let control = SessionControl {
+                        controller_id: Some(client.id.clone()),
+                        controller_name: Some(client.name.clone()),
+                        pending_request: None,
+                    };
+                    controls.insert(id.clone(), control.clone());
+                    newly_assigned.push((id.clone(), control));
+                }
+            }
+        }
+        controls.clone()
+    };
+    for (id, control) in newly_assigned {
+        s.publish_session_control(&id, &control);
+    }
+    let values = session_ids.into_iter().filter_map(|id| {
         let g = graph(&s, &id).ok()?;
         let c = s.workbench.context(&id).ok()?;
         let metadata = g.metadata()?;
@@ -94,23 +152,68 @@ async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
             usize::try_from(metadata.sample_count).unwrap_or(usize::MAX)
                 .saturating_mul(usize::from(metadata.unitsize))
         };
-        Some(json!({"id":id,"metadata":metadata,"bytes":bytes,"finalized":c.finalized,"capture":c.capture,"owned":owners.get(&id)==Some(&client.id)}))
+        let control = controls_snapshot.get(&id);
+        let controlled_by_me = control
+            .and_then(|entry| entry.controller_id.as_deref())
+            == Some(client.id.as_str());
+        let controller = control.and_then(|entry| {
+            entry.controller_id.as_ref().map(|cid| {
+                json!({
+                    "id": cid,
+                    "name": entry.controller_name.as_deref().unwrap_or("Browser"),
+                })
+            })
+        });
+        let pending_control_request = control.and_then(|entry| entry.pending_request.clone());
+        let is_remote_session = remote_sessions.contains(&id);
+        Some(json!({
+            "id": id,
+            "metadata": metadata,
+            "bytes": bytes,
+            "finalized": c.finalized,
+            "capture": c.capture,
+            "owned": is_remote_session && controlled_by_me,
+            "remote_session": is_remote_session,
+            "controlled_by_me": controlled_by_me,
+            "controller": controller,
+            "pending_control_request": pending_control_request,
+        }))
     }).collect::<Vec<_>>();
-    let jobs = s
-        .jobs
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|j| {
-            let mut v = serde_json::to_value(j).unwrap();
-            v["owned"] = json!(j.owner == client.id);
-            if j.owner == client.id && (j.state == "running" || j.summary.is_some()) {
-                v["settings"] = json!(j.settings);
-            }
-            v
-        })
-        .collect::<Vec<_>>();
-    response(json!({"sessions":values,"captures":jobs}))
+    let (jobs, hardware_busy) = {
+        let guard = s.jobs.lock().unwrap();
+        let jobs = guard
+            .iter()
+            .map(|j| {
+                let mut v = serde_json::to_value(j).unwrap();
+                v["owned"] = json!(j.owner == client.id);
+                if j.owner == client.id && (j.state == "running" || j.summary.is_some()) {
+                    v["settings"] = json!(j.settings);
+                }
+                v
+            })
+            .collect::<Vec<_>>();
+        let hardware_busy = guard
+            .iter()
+            .filter(|j| j.state == "running")
+            .map(|j| {
+                json!({
+                    "device_id": j.settings.device_id,
+                    "job_id": j.id,
+                    "session_id": j.session_id,
+                    "client_id": j.owner,
+                    "client_name": j.owner_name,
+                })
+            })
+            .collect::<Vec<_>>();
+        (jobs, hardware_busy)
+    };
+    let clients = s.authorization.lock().unwrap().clients();
+    response(json!({
+        "sessions": values,
+        "captures": jobs,
+        "clients": clients,
+        "hardware_busy": hardware_busy,
+    }))
 }
 async fn context(State(s): State<Arc<Service>>, Path(id): Path<String>) -> Response {
     result(s.workbench.context(&id).map(|context| json!(context.capture)).map_err(|error| error.to_string()))
@@ -132,11 +235,15 @@ async fn snapshot(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
 
 async fn edit_presentation(
     State(service): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
     if !service.settings.can_edit {
         return failure(StatusCode::FORBIDDEN, "The host has not allowed capture edits");
+    }
+    if let Err(error) = service.require_controller(&id, &client) {
+        return failure(StatusCode::FORBIDDEN, error);
     }
     let request = match parse::<SetPresentationRequest>(&body) {
         Ok(request) if request.capture.session_id == id => request,
@@ -255,6 +362,9 @@ async fn annotations(
             "The host has not allowed annotation edits",
         );
     }
+    if let Err(error) = s.require_controller(&id, &client) {
+        return failure(StatusCode::FORBIDDEN, error);
+    }
     let request = match parse::<ApplyAnnotationsRequest>(&body) {
         Ok(v) => v,
         Err(e) => return failure(StatusCode::BAD_REQUEST, e),
@@ -289,6 +399,9 @@ async fn undo(
             StatusCode::FORBIDDEN,
             "The host has not allowed annotation edits",
         );
+    }
+    if let Err(error) = s.require_controller(&id, &client) {
+        return failure(StatusCode::FORBIDDEN, error);
     }
     let request = match parse::<sigpilot_workbench::undo::UndoAnnotationsRequest>(&body) {
         Ok(v) => v,
@@ -459,8 +572,9 @@ async fn events(
             "Event connection limit reached",
         );
     };
+    s.authorization.lock().unwrap().touch(&client.id);
     let events = s.events.read(after).await;
-    if !s.authorization.lock().unwrap().contains(&client.id) {
+    if !s.authorization.lock().unwrap().touch(&client.id) {
         return failure(
             StatusCode::UNAUTHORIZED,
             "Browser authorization was revoked",
@@ -494,13 +608,31 @@ enum DeviceAction {
     Pwm { settings: sigpilot_core::PwmSettings },
 }
 
-async fn device_action(State(s): State<Arc<Service>>, Path(id): Path<String>, body: Bytes) -> Response {
+async fn device_action(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
     if !s.settings.can_capture {
         return failure(StatusCode::FORBIDDEN, "The host has not allowed device control");
     }
     let Ok(action) = parse::<DeviceAction>(&body) else {
         return failure(StatusCode::BAD_REQUEST, "Invalid device settings");
     };
+    if let Some(holder) = s
+        .jobs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|j| j.state == "running" && j.owner != client.id && devices_conflict(&j.settings.device_id, &id))
+        .map(|j| j.owner_name.clone())
+    {
+        return failure(
+            StatusCode::CONFLICT,
+            format!("Hardware is currently in use by {holder}"),
+        );
+    }
     let Ok(_permit) = s.permits.clone().try_acquire_owned() else {
         return failure(StatusCode::TOO_MANY_REQUESTS, "Host is busy; retry shortly");
     };
@@ -588,21 +720,36 @@ async fn start_capture(
     if !remote_session_id(&session_id) {
         return failure(StatusCode::BAD_REQUEST, "Invalid remote session ID");
     }
-    let mut jobs = s.jobs.lock().unwrap();
-    let mut owners = s.owners.lock().unwrap();
     if let Some(expected) = &request.replace {
-        if owners.get(&session_id) != Some(&client.id) {
-            return failure(StatusCode::FORBIDDEN, "Only replace a capture created by this browser");
+        if !s.remote_sessions.lock().unwrap().contains(&session_id) {
+            return failure(StatusCode::FORBIDDEN, "Only replace a capture created remotely");
+        }
+        if let Err(error) = s.require_controller(&session_id, &client) {
+            return failure(StatusCode::FORBIDDEN, error);
         }
         if !capture(&s, &session_id, expected).is_ok_and(|context| context.finalized) {
             return failure(StatusCode::CONFLICT, "Capture changed or is still in progress");
         }
-    } else if owners.contains_key(&session_id) || s.workbench.existing_session(&session_id).is_ok() {
-        return failure(StatusCode::CONFLICT, "The requested capture tab already exists");
-    } else if s.workbench.session_ids().len() >= 32 {
+    }
+    let mut jobs = s.jobs.lock().unwrap();
+    let mut remote_sessions = s.remote_sessions.lock().unwrap();
+    if request.replace.is_none() {
+        if remote_sessions.contains(&session_id) || s.workbench.existing_session(&session_id).is_ok() {
+            return failure(StatusCode::CONFLICT, "The requested capture tab already exists");
+        } else if s.workbench.session_ids().len() >= 32 {
+            return failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Close captures on the host before recording more",
+            );
+        }
+    }
+    if let Some(busy) = jobs
+        .iter()
+        .find(|j| j.state == "running" && devices_conflict(&j.settings.device_id, &request.settings.device_id))
+    {
         return failure(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Close captures on the host before recording more",
+            StatusCode::CONFLICT,
+            format!("Hardware is currently in use by {}", busy.owner_name),
         );
     }
     let job = CaptureJob {
@@ -612,21 +759,29 @@ async fn start_capture(
         error: None,
         summary: None,
         settings: request.settings.clone(),
-        owner: client.id,
+        owner: client.id.clone(),
+        owner_name: client.name.clone(),
         cancel_requested: false,
     };
-    if jobs.iter().any(|j| j.state == "running") {
-        return failure(StatusCode::CONFLICT, "A remote capture is already running");
-    }
     jobs.retain(|e| e.session_id != job.session_id);
     while jobs.len() >= 8 {
         jobs.remove(0);
     }
     jobs.push(job.clone());
-    owners.insert(job.session_id.clone(), job.owner.clone());
-    drop(owners);
+    remote_sessions.insert(job.session_id.clone());
+    let control = SessionControl {
+        controller_id: Some(client.id.clone()),
+        controller_name: Some(client.name.clone()),
+        pending_request: None,
+    };
+    s.session_controls
+        .lock()
+        .unwrap()
+        .insert(job.session_id.clone(), control.clone());
+    drop(remote_sessions);
     drop(jobs);
     let value = serde_json::to_value(&job).unwrap();
+    s.publish_session_control(&job.session_id, &control);
     s.events.publish(json!({"kind":"capture_started","session_id":job.session_id}));
     tokio::spawn(async move {
         let future =
@@ -649,8 +804,9 @@ async fn start_capture(
         let mut jobs = s.jobs.lock().unwrap();
         if result.is_err() && !s.workbench.context(&job.session_id).is_ok_and(|context| context.finalized) {
             s.workbench.release_session(&job.session_id);
-            s.owners.lock().unwrap().remove(&job.session_id);
-            s.viewports.lock().unwrap().entries.remove(&job.session_id);
+            s.remote_sessions.lock().unwrap().remove(&job.session_id);
+            s.session_controls.lock().unwrap().remove(&job.session_id);
+            s.viewports.lock().unwrap().remove_session(&job.session_id);
         }
         if let Some(j) = jobs.iter_mut().find(|j| j.id == job.id) {
             match result {
@@ -731,11 +887,14 @@ async fn release(
             "The host has not allowed closing remote captures",
         );
     }
-    if s.owners.lock().unwrap().get(&id) != Some(&client.id) {
+    if !s.remote_sessions.lock().unwrap().contains(&id) {
         return failure(
             StatusCode::FORBIDDEN,
-            "Only close captures created by this browser connection",
+            "Only close captures created remotely",
         );
+    }
+    if let Err(error) = s.require_controller(&id, &client) {
+        return failure(StatusCode::FORBIDDEN, error);
     }
     let request = match parse::<Release>(&body) {
         Ok(v) => v,
@@ -759,8 +918,9 @@ async fn release(
         return failure(StatusCode::CONFLICT, "The capture is still being recorded");
     }
     s.workbench.release_session(&id);
-    s.owners.lock().unwrap().remove(&id);
-    s.viewports.lock().unwrap().entries.remove(&id);
+    s.remote_sessions.lock().unwrap().remove(&id);
+    s.session_controls.lock().unwrap().remove(&id);
+    s.viewports.lock().unwrap().remove_session(&id);
     s.jobs.lock().unwrap().retain(|j| j.session_id != id);
     s.events
         .publish(json!({"kind":"capture_closed","session_id":id}));
@@ -973,7 +1133,17 @@ async fn import_capture(s: Arc<Service>, client: Client, format: String, body: B
                 return Err(error.to_string());
             }
         }
-        work.owners.lock().unwrap().insert(id.clone(), client.id);
+        work.remote_sessions.lock().unwrap().insert(id.clone());
+        let control = SessionControl {
+            controller_id: Some(client.id.clone()),
+            controller_name: Some(client.name.clone()),
+            pending_request: None,
+        };
+        work.session_controls
+            .lock()
+            .unwrap()
+            .insert(id.clone(), control.clone());
+        work.publish_session_control(&id, &control);
         work.events
             .publish(json!({"kind":"capture_imported","session_id":id}));
         let saleae_session = metadata.map(|metadata| json!({"name":metadata.name,"notes":metadata.notes,"analyzers":metadata.analyzers,"user_annotations":metadata.user_annotations}));
@@ -991,8 +1161,11 @@ struct Trim {
 }
 
 async fn trim(State(s): State<Arc<Service>>, Extension(client): Extension<Client>, Path(id): Path<String>, body: Bytes) -> Response {
-    if !s.settings.can_edit || s.owners.lock().unwrap().get(&id) != Some(&client.id) {
-        return failure(StatusCode::FORBIDDEN, "Only trim captures created by this browser with editing enabled");
+    if !s.settings.can_edit || !s.remote_sessions.lock().unwrap().contains(&id) {
+        return failure(StatusCode::FORBIDDEN, "Only trim captures created remotely with editing enabled");
+    }
+    if let Err(error) = s.require_controller(&id, &client) {
+        return failure(StatusCode::FORBIDDEN, error);
     }
     let input = match parse::<Trim>(&body) {
         Ok(input) => input,
@@ -1012,6 +1185,271 @@ async fn trim(State(s): State<Arc<Service>>, Extension(client): Extension<Client
         Ok(json!({"metadata":metadata,"bytes":bytes}))
     }).await
 }
+async fn claim_control(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> Response {
+    if !(s.settings.can_edit || s.settings.can_capture) {
+        return failure(StatusCode::FORBIDDEN, "The host has not allowed editing or capture control");
+    }
+    if s.workbench.existing_session(&id).is_err() {
+        return failure(StatusCode::NOT_FOUND, "Session not found");
+    }
+    s.prune_stale_controllers();
+    let control = {
+        let mut controls = s.session_controls.lock().unwrap();
+        let entry = controls.entry(id.clone()).or_default();
+        match &entry.controller_id {
+            Some(current_id) if current_id != &client.id => {
+                let holder = entry.controller_name.as_deref().unwrap_or("another browser");
+                return failure(
+                    StatusCode::CONFLICT,
+                    format!("Session is currently controlled by {holder}. Send a control request instead."),
+                );
+            }
+            _ => {
+                entry.controller_id = Some(client.id.clone());
+                entry.controller_name = Some(client.name.clone());
+                entry.pending_request = None;
+                entry.clone()
+            }
+        }
+    };
+    s.publish_session_control(&id, &control);
+    response(json!({ "ok": true, "control": control }))
+}
+
+async fn request_control(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> Response {
+    if !(s.settings.can_edit || s.settings.can_capture) {
+        return failure(StatusCode::FORBIDDEN, "The host has not allowed editing or capture control");
+    }
+    if s.workbench.existing_session(&id).is_err() {
+        return failure(StatusCode::NOT_FOUND, "Session not found");
+    }
+    s.prune_stale_controllers();
+    enum Outcome {
+        Granted(SessionControl),
+        AlreadyMine(SessionControl),
+        Requested {
+            control: SessionControl,
+            controller_id: String,
+            requested_at_ms: u64,
+        },
+    }
+    let outcome = {
+        let mut controls = s.session_controls.lock().unwrap();
+        let entry = controls.entry(id.clone()).or_default();
+        match &entry.controller_id {
+            None => {
+                entry.controller_id = Some(client.id.clone());
+                entry.controller_name = Some(client.name.clone());
+                entry.pending_request = None;
+                Outcome::Granted(entry.clone())
+            }
+            Some(current_id) if current_id == &client.id => Outcome::AlreadyMine(entry.clone()),
+            Some(current_id) => {
+                let requested_at_ms = now_ms();
+                let controller_id = current_id.clone();
+                entry.pending_request = Some(ControlRequest {
+                    requester_id: client.id.clone(),
+                    requester_name: client.name.clone(),
+                    requested_at_ms,
+                });
+                Outcome::Requested {
+                    control: entry.clone(),
+                    controller_id,
+                    requested_at_ms,
+                }
+            }
+        }
+    };
+    match outcome {
+        Outcome::Granted(control) => {
+            s.publish_session_control(&id, &control);
+            response(json!({ "ok": true, "granted": true, "control": control }))
+        }
+        Outcome::AlreadyMine(control) => {
+            response(json!({ "ok": true, "granted": true, "control": control }))
+        }
+        Outcome::Requested {
+            control,
+            controller_id,
+            requested_at_ms,
+        } => {
+            s.events.publish(json!({
+                "kind": "control_requested",
+                "session_id": id,
+                "controller_id": controller_id,
+                "requester": {
+                    "id": client.id,
+                    "name": client.name,
+                },
+                "requested_at_ms": requested_at_ms,
+            }));
+            s.publish_session_control(&id, &control);
+            response(json!({ "ok": true, "granted": false, "control": control }))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RespondControlBody {
+    approve: bool,
+    #[serde(default)]
+    requester_id: Option<String>,
+}
+
+async fn respond_control(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let input = match parse::<RespondControlBody>(&body) {
+        Ok(v) => v,
+        Err(e) => return failure(StatusCode::BAD_REQUEST, e),
+    };
+    s.prune_stale_controllers();
+    let pending = {
+        let mut controls = s.session_controls.lock().unwrap();
+        let Some(entry) = controls.get_mut(&id) else {
+            return failure(StatusCode::NOT_FOUND, "Session has no active controller");
+        };
+        if entry.controller_id.as_deref() != Some(client.id.as_str()) {
+            return failure(StatusCode::FORBIDDEN, "Only the current session controller can respond to control requests");
+        }
+        let Some(req) = entry.pending_request.clone() else {
+            return failure(StatusCode::CONFLICT, "No pending control request for this session");
+        };
+        if let Some(expected_id) = &input.requester_id {
+            if expected_id != &req.requester_id {
+                return failure(StatusCode::CONFLICT, "The pending control request has changed");
+            }
+        }
+        entry.pending_request = None;
+        req
+    };
+    if input.approve {
+        let target = s
+            .authorization
+            .lock()
+            .unwrap()
+            .client_by_id(&pending.requester_id);
+        let Some(target) = target else {
+            let control = s
+                .session_controls
+                .lock()
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
+            s.publish_session_control(&id, &control);
+            return failure(StatusCode::CONFLICT, "Requesting browser is no longer connected");
+        };
+        let control = {
+            let mut controls = s.session_controls.lock().unwrap();
+            let entry = controls.entry(id.clone()).or_default();
+            entry.controller_id = Some(target.id);
+            entry.controller_name = Some(target.name);
+            entry.pending_request = None;
+            entry.clone()
+        };
+        s.publish_session_control(&id, &control);
+        response(json!({ "ok": true, "approved": true, "control": control }))
+    } else {
+        let control = s
+            .session_controls
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        s.events.publish(json!({
+            "kind": "control_request_denied",
+            "session_id": id,
+            "requester_id": pending.requester_id,
+            "controller_name": client.name,
+        }));
+        s.publish_session_control(&id, &control);
+        response(json!({ "ok": true, "approved": false, "control": control }))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferControlBody {
+    target_client_id: String,
+}
+
+async fn transfer_control(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let input = match parse::<TransferControlBody>(&body) {
+        Ok(v) => v,
+        Err(e) => return failure(StatusCode::BAD_REQUEST, e),
+    };
+    s.prune_stale_controllers();
+    {
+        let controls = s.session_controls.lock().unwrap();
+        let is_controller = controls
+            .get(&id)
+            .and_then(|entry| entry.controller_id.as_deref())
+            == Some(client.id.as_str());
+        if !is_controller {
+            return failure(StatusCode::FORBIDDEN, "Only the current session controller can transfer control");
+        }
+    }
+    let Some(target) = s
+        .authorization
+        .lock()
+        .unwrap()
+        .client_by_id(&input.target_client_id)
+    else {
+        return failure(StatusCode::NOT_FOUND, "Target browser is not connected");
+    };
+    let control = {
+        let mut controls = s.session_controls.lock().unwrap();
+        let entry = controls.entry(id.clone()).or_default();
+        entry.controller_id = Some(target.id);
+        entry.controller_name = Some(target.name);
+        entry.pending_request = None;
+        entry.clone()
+    };
+    s.publish_session_control(&id, &control);
+    response(json!({ "ok": true, "control": control }))
+}
+
+async fn release_control(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> Response {
+    let control = {
+        let mut controls = s.session_controls.lock().unwrap();
+        let Some(entry) = controls.get_mut(&id) else {
+            return failure(StatusCode::NOT_FOUND, "Session has no active controller");
+        };
+        if entry.controller_id.as_deref() != Some(client.id.as_str()) {
+            return failure(StatusCode::FORBIDDEN, "Only the current session controller can release control");
+        }
+        entry.controller_id = None;
+        entry.controller_name = None;
+        entry.pending_request = None;
+        entry.clone()
+    };
+    s.publish_session_control(&id, &control);
+    response(json!({ "ok": true, "control": control }))
+}
+
 pub(crate) fn router() -> Router<Arc<Service>> {
     Router::new()
         .route("/sessions", get(sessions))
@@ -1027,6 +1465,11 @@ pub(crate) fn router() -> Router<Arc<Service>> {
         .route("/sessions/{id}/view", post(view))
         .route("/sessions/{id}/annotations", post(annotations))
         .route("/sessions/{id}/undo", post(undo))
+        .route("/sessions/{id}/control/claim", post(claim_control))
+        .route("/sessions/{id}/control/request", post(request_control))
+        .route("/sessions/{id}/control/respond", post(respond_control))
+        .route("/sessions/{id}/control/transfer", post(transfer_control))
+        .route("/sessions/{id}/control/release", post(release_control))
         .route("/sessions/{id}/decode", post(decode))
         .route("/sessions/{id}/measurement", post(measurement))
         .route("/sessions/{id}/nearest-transition", post(nearest_transition))

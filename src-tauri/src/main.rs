@@ -2897,6 +2897,7 @@ fn main() {
             remote::remote_setup,
             remote::configure_remote,
             remote::revoke_remote_client,
+            remote::transfer_remote_session_control,
             terminal::terminal_open,
             terminal::terminal_poll,
             terminal::terminal_write,

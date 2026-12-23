@@ -1094,6 +1094,9 @@ async fn replace_desktop_analyzers(
             "The host has not allowed analyzer edits",
         );
     }
+    if let Err(error) = service.require_controller(&id, &client) {
+        return failure(StatusCode::FORBIDDEN, error);
+    }
     let mut request = match parse::<ReplaceAnalyzersRequest>(&body) {
         Ok(input) => input,
         Err((status, message)) => return failure(status, message),

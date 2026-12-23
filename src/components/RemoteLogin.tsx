@@ -2,7 +2,15 @@ import { Globe } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import App from "../App";
-import { remoteJson, RemoteError, type RemoteConnection, type RemoteConnectionProbe, type RemoteShareMode } from "../lib/remote";
+import {
+  readSavedRemoteDisplayName,
+  remoteJson,
+  RemoteError,
+  saveRemoteDisplayName,
+  type RemoteConnection,
+  type RemoteConnectionProbe,
+  type RemoteShareMode,
+} from "../lib/remote";
 import { RemoteRuntime } from "../lib/remoteRuntime";
 import { WorkbenchWindowBar } from "./WorkbenchChrome";
 
@@ -12,7 +20,7 @@ export function RemoteLogin() {
   const [shareMode, setShareMode] = useState<RemoteShareMode | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [code, setCode] = useState("");
-  const [name, setName] = useState("Browser");
+  const [name, setName] = useState(() => readSavedRemoteDisplayName() || "Browser");
   const [busy, setBusy] = useState(true);
   const [online, setOnline] = useState(true);
   const [error, setError] = useState("");
@@ -25,8 +33,13 @@ export function RemoteLogin() {
         const existing = await remoteJson<RemoteConnectionProbe>("/connection", undefined, signal);
         if (signal.aborted) return;
         setShareMode(existing.share_mode);
+        const savedName = readSavedRemoteDisplayName();
         const connection = existing.client === null
-          ? await remoteJson<RemoteConnection>("/connection", {}, signal)
+          ? await remoteJson<RemoteConnection>(
+              "/connection",
+              savedName ? { name: savedName } : {},
+              signal,
+            )
           : existing;
         if (!signal.aborted) {
           setOnline(true);
@@ -57,7 +70,9 @@ export function RemoteLogin() {
     setBusy(true);
     setError("");
     try {
-      const connection = await remoteJson<RemoteConnection>("/login", { code: code.trim(), name: name.trim() });
+      const trimmedName = name.trim();
+      const connection = await remoteJson<RemoteConnection>("/login", { code: code.trim(), name: trimmedName });
+      if (trimmedName) saveRemoteDisplayName(trimmedName);
       setOnline(true);
       setCode("");
       setRuntime(new RemoteRuntime(connection));

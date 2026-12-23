@@ -166,3 +166,16 @@ pub async fn revoke_remote_client(
     }
     Ok(())
 }
+#[tauri::command]
+pub async fn transfer_remote_session_control(
+    state: State<'_, RemoteState>,
+    session_id: String,
+    target_client_id: Option<String>,
+) -> CommandResult<Status> {
+    let guard = state.0.lock().await;
+    let Some(server) = guard.as_ref() else {
+        return Err("Remote workbench server is not running".into());
+    };
+    server.transfer_session_control(&session_id, target_client_id.as_deref())?;
+    Ok(server.status())
+}

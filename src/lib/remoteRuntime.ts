@@ -7,15 +7,49 @@ import type {
 } from "./api";
 import type { UiExtensionPackage } from "./extensions";
 import type { ProtocolTriggerConfig } from "./protocolTrigger";
-import { RemoteError, remoteId, remoteJson, remoteRequest, sessionPath, type RemoteConnection, type RemoteJob, type RemoteSessions } from "./remote.ts";
+import {
+  RemoteError,
+  remoteId,
+  remoteJson,
+  remoteRequest,
+  saveRemoteDisplayName,
+  sessionPath,
+  type RemoteClient,
+  type RemoteConnection,
+  type RemoteControlRequest,
+  type RemoteHardwareLock,
+  type RemoteJob,
+  type RemoteSessionController,
+  type RemoteSessions,
+} from "./remote.ts";
 import type { CaptureRef, WorkbenchEvent, WorkbenchSnapshot } from "./workbench";
 
-type RemoteEvent =
+export type RemoteEvent =
   | { kind: "workbench_event"; event: WorkbenchEvent }
   | { kind: "capture_progress"; session_id: string; progress: CaptureProgress; usage?: CaptureMemoryUsage }
   | { kind: "capture_updated"; update: { session_id: string; summary: CaptureSummary } }
   | { kind: "capture_triggered"; session_id: string; trigger: CaptureTriggerMetadata }
   | { kind: "capture_started" | "capture_finished" | "capture_imported" | "capture_closed" | "capture_changed"; session_id: string }
+  | {
+      kind: "session_control_changed";
+      session_id: string;
+      controller: RemoteSessionController | null;
+      pending_request: RemoteControlRequest | null;
+    }
+  | {
+      kind: "control_requested";
+      session_id: string;
+      controller_id: string;
+      requester: RemoteSessionController;
+      requested_at_ms: number;
+    }
+  | {
+      kind: "control_request_denied";
+      session_id: string;
+      requester_id: string;
+      controller_name: string;
+    }
+  | { kind: "clients_changed" }
   | { kind: "resync_required" | "authorization_changed" };
 
 interface PollResult {
@@ -79,12 +113,19 @@ export class RemoteRuntime {
   private readonly pendingReferences = new Map<string, Promise<CaptureRef>>();
   private readonly listeners = new Set<(event: RemoteEvent) => void>();
   private readonly owned = new Set<string>();
+  private readonly remoteSessions = new Set<string>();
+  private readonly controlled = new Set<string>();
+  private readonly controllers = new Map<string, RemoteSessionController | null>();
+  private readonly pendingRequests = new Map<string, RemoteControlRequest | null>();
+  private clientsList: RemoteClient[] = [];
+  private hardwareLocks: RemoteHardwareLock[] = [];
   private readonly importing = new Set<string>();
   private readonly jobs = new Map<string, string>();
   private catalogRequest: Promise<RemoteCatalogEntry[]> | null = null;
 
   constructor(connection: RemoteConnection) {
     this.connection = connection;
+    this.clientsList = [connection.client];
     active = this;
   }
 
@@ -97,6 +138,22 @@ export class RemoteRuntime {
   subscribe(listener: (event: RemoteEvent) => void) {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
+  }
+
+  private applyControlUpdate(
+    sessionId: string,
+    controller: RemoteSessionController | null,
+    pendingRequest: RemoteControlRequest | null,
+  ) {
+    this.controllers.set(sessionId, controller);
+    this.pendingRequests.set(sessionId, pendingRequest);
+    const isMine = controller?.id === this.connection.client.id;
+    if (isMine) this.controlled.add(sessionId);
+    else this.controlled.delete(sessionId);
+    if (this.remoteSessions.has(sessionId)) {
+      if (isMine) this.owned.add(sessionId);
+      else this.owned.delete(sessionId);
+    }
   }
 
   async poll(onOnline: (online: boolean) => void, onRevoked: () => void) {
@@ -112,6 +169,9 @@ export class RemoteRuntime {
           for (const listener of this.listeners) listener({ kind: "resync_required" });
         }
         for (const event of next.events) {
+          if (event.kind === "session_control_changed") {
+            this.applyControlUpdate(event.session_id, event.controller, event.pending_request);
+          }
           for (const listener of this.listeners) listener(event);
         }
       } catch (error) {
@@ -132,10 +192,37 @@ export class RemoteRuntime {
 
   async list(): Promise<RemoteSessions> {
     const listing = await this.request<RemoteSessions>("/sessions");
+    const activeIds = new Set<string>();
     for (const session of listing.sessions) {
+      activeIds.add(session.id);
       this.references.set(session.id, session.capture);
+      if (session.remote_session ?? session.owned) this.remoteSessions.add(session.id);
+      else this.remoteSessions.delete(session.id);
       if (session.owned) this.owned.add(session.id);
+      else this.owned.delete(session.id);
+      const controlledByMe = session.controlled_by_me ?? (this.connection.can_edit || this.connection.can_capture);
+      if (controlledByMe) this.controlled.add(session.id);
+      else this.controlled.delete(session.id);
+      this.controllers.set(
+        session.id,
+        session.controller !== undefined
+          ? session.controller
+          : controlledByMe
+            ? { id: this.connection.client.id, name: this.connection.client.name }
+            : null,
+      );
+      this.pendingRequests.set(session.id, session.pending_control_request ?? null);
     }
+    for (const knownId of Array.from(this.controllers.keys())) {
+      if (!activeIds.has(knownId)) {
+        this.controllers.delete(knownId);
+        this.pendingRequests.delete(knownId);
+        this.controlled.delete(knownId);
+        this.remoteSessions.delete(knownId);
+      }
+    }
+    if (listing.clients) this.clientsList = listing.clients;
+    if (listing.hardware_busy) this.hardwareLocks = listing.hardware_busy;
     for (const job of listing.captures) {
       if (!job.owned) continue;
       if (job.state === "running") this.jobs.set(job.session_id, job.id);
@@ -151,7 +238,94 @@ export class RemoteRuntime {
   }
 
   owns(id: string) { return this.owned.has(id); }
+  controls(id: string) {
+    if (this.controlled.has(id)) return true;
+    if (this.controllers.has(id)) return false;
+    return this.connection.can_edit || this.connection.can_capture;
+  }
+  controllerOf(id: string): RemoteSessionController | null { return this.controllers.get(id) ?? null; }
+  pendingRequestOf(id: string): RemoteControlRequest | null { return this.pendingRequests.get(id) ?? null; }
+  clients(): RemoteClient[] { return this.clientsList; }
+  hardwareBusy(): RemoteHardwareLock[] { return this.hardwareLocks; }
+  deviceBusyByOther(deviceId: string): RemoteHardwareLock | null {
+    return (
+      this.hardwareLocks.find(
+        (lock) =>
+          lock.client_id !== this.connection.client.id &&
+          (lock.device_id === deviceId || !lock.device_id || !deviceId),
+      ) ?? null
+    );
+  }
   hasImportInFlight() { return this.importing.size > 0; }
+
+  async renameClient(name: string): Promise<RemoteClient> {
+    const result = await this.request<{ client: RemoteClient }>("/client/name", { name: name.trim() });
+    this.connection.client.name = result.client.name;
+    saveRemoteDisplayName(result.client.name);
+    this.clientsList = this.clientsList.map((c) => (c.id === result.client.id ? { ...c, name: result.client.name } : c));
+    return result.client;
+  }
+
+  async claimControl(id: string) {
+    const result = await this.request<{ ok: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
+      sessionPath(id, "control/claim"),
+      {},
+    );
+    this.applyControlUpdate(
+      id,
+      result.control.controller_id ? { id: result.control.controller_id, name: result.control.controller_name ?? "Browser" } : null,
+      result.control.pending_request,
+    );
+    return result;
+  }
+
+  async requestControl(id: string) {
+    const result = await this.request<{ ok: boolean; granted: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
+      sessionPath(id, "control/request"),
+      {},
+    );
+    this.applyControlUpdate(
+      id,
+      result.control.controller_id ? { id: result.control.controller_id, name: result.control.controller_name ?? "Browser" } : null,
+      result.control.pending_request,
+    );
+    return result;
+  }
+
+  async respondControlRequest(id: string, approve: boolean, requesterId?: string) {
+    const result = await this.request<{ ok: boolean; approved: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
+      sessionPath(id, "control/respond"),
+      requesterId ? { approve, requester_id: requesterId } : { approve },
+    );
+    this.applyControlUpdate(
+      id,
+      result.control.controller_id ? { id: result.control.controller_id, name: result.control.controller_name ?? "Browser" } : null,
+      result.control.pending_request,
+    );
+    return result;
+  }
+
+  async transferControl(id: string, targetClientId: string) {
+    const result = await this.request<{ ok: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
+      sessionPath(id, "control/transfer"),
+      { target_client_id: targetClientId },
+    );
+    this.applyControlUpdate(
+      id,
+      result.control.controller_id ? { id: result.control.controller_id, name: result.control.controller_name ?? "Browser" } : null,
+      result.control.pending_request,
+    );
+    return result;
+  }
+
+  async releaseControl(id: string) {
+    const result = await this.request<{ ok: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
+      sessionPath(id, "control/release"),
+      {},
+    );
+    this.applyControlUpdate(id, null, null);
+    return result;
+  }
 
   async snapshot(id: string) {
     const value = await this.request<WorkbenchSnapshot>(sessionPath(id, "snapshot"));
@@ -320,6 +494,8 @@ export class RemoteRuntime {
         throw new Error(job.error ?? "Capture stopped before producing data");
       }
       this.owned.add(id);
+      this.remoteSessions.add(id);
+      this.applyControlUpdate(id, { id: this.connection.client.id, name: this.connection.client.name }, null);
       return job.summary;
     } finally {
       stop();
@@ -341,6 +517,10 @@ export class RemoteRuntime {
     if (this.owns(id)) await this.captureRequest(id, "release", {});
     this.forgetReference(id);
     this.owned.delete(id);
+    this.remoteSessions.delete(id);
+    this.controlled.delete(id);
+    this.controllers.delete(id);
+    this.pendingRequests.delete(id);
   }
 
   async trim(id: string, request: TrimCaptureRequest) {
@@ -368,6 +548,8 @@ export class RemoteRuntime {
       const response = await remoteRequest(`/sessions/import/${format}`, file, this.controller.signal, true);
       const opened = await response.json() as OpenCaptureResult & { session_id: string };
       this.owned.add(opened.session_id);
+      this.remoteSessions.add(opened.session_id);
+      this.applyControlUpdate(opened.session_id, { id: this.connection.client.id, name: this.connection.client.name }, null);
       return opened;
     } finally {
       this.importing.delete(id);

@@ -70,3 +70,80 @@ test("stopping before the first USB block releases the tab for a fresh capture",
   assert.equal(runtime.owns("session"), false);
   assert.equal((await runtime.reference("session")).capture_id, "usb-2");
 });
+
+test("multi-browser session control, hardware locks, and client rename stay synchronized", async (context) => {
+  const runtime = new RemoteRuntime({
+    client: { id: "bob", name: "Browser #2", online: true },
+    share_mode: "public_view",
+    can_capture: true,
+    can_edit: true,
+  });
+  context.after(() => runtime.dispose());
+  const capture = { session_id: "demo", capture_id: "cap-1", data_revision: "1" };
+  context.mock.method(globalThis, "fetch", async (url: string, options?: RequestInit) => {
+    if (url === "/api/v1/sessions") {
+      return Response.json({
+        sessions: [
+          {
+            id: "demo",
+            capture,
+            owned: false,
+            remote_session: false,
+            controlled_by_me: false,
+            controller: { id: "alice", name: "Alice" },
+            pending_control_request: null,
+          },
+        ],
+        captures: [],
+        clients: [
+          { id: "alice", name: "Alice", online: true },
+          { id: "bob", name: "Browser #2", online: true },
+        ],
+        hardware_busy: [
+          { device_id: "saleae-1", job_id: "job-1", session_id: "remote-a", client_id: "alice", client_name: "Alice" },
+        ],
+      });
+    }
+    if (url === "/api/v1/sessions/demo/control/request") {
+      return Response.json({
+        ok: true,
+        granted: false,
+        control: {
+          controller_id: "alice",
+          controller_name: "Alice",
+          pending_request: { requester_id: "bob", requester_name: "Browser #2", requested_at_ms: 1000 },
+        },
+      });
+    }
+    if (url === "/api/v1/sessions/demo/control/claim") {
+      return Response.json({
+        ok: true,
+        control: { controller_id: "bob", controller_name: "Bob-Lab", pending_request: null },
+      });
+    }
+    if (url === "/api/v1/client/name") {
+      const body = JSON.parse(String(options?.body));
+      return Response.json({ client: { id: "bob", name: body.name, online: true } });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+
+  await runtime.list();
+  assert.equal(runtime.controls("demo"), false);
+  assert.equal(runtime.controllerOf("demo")?.name, "Alice");
+  assert.equal(runtime.clients().length, 2);
+  assert.equal(runtime.deviceBusyByOther("saleae-1")?.client_name, "Alice");
+  assert.equal(runtime.deviceBusyByOther("demo"), null);
+
+  const req = await runtime.requestControl("demo");
+  assert.equal(req.granted, false);
+  assert.equal(runtime.pendingRequestOf("demo")?.requester_id, "bob");
+
+  const renamed = await runtime.renameClient("Bob-Lab");
+  assert.equal(renamed.name, "Bob-Lab");
+  assert.equal(runtime.connection.client.name, "Bob-Lab");
+
+  await runtime.claimControl("demo");
+  assert.equal(runtime.controls("demo"), true);
+  assert.equal(runtime.controllerOf("demo")?.id, "bob");
+});

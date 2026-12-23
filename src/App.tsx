@@ -16,6 +16,7 @@ import {
   Maximize2,
   MoreVertical,
   Minus,
+  Pencil,
   Plus,
   RefreshCw,
   Languages,
@@ -28,6 +29,7 @@ import {
   Terminal,
   Trash2,
   Usb,
+  Users,
   X,
   ZoomIn,
   ZoomOut,
@@ -262,7 +264,7 @@ import {
 import { formatBytes, formatRate, formatSamples, formatSeconds, trimNumber } from "./lib/format";
 import { remoteId } from "./lib/remote";
 import { copyBrowserText, currentRemoteRuntime, hasWorkbenchRuntime, pickBrowserCapture, RemoteCaptureCancelled, saveBrowserFile, type RemoteRuntime } from "./lib/remoteRuntime";
-import { applyCapturePresentation, capturePresentation, presentationKey, writeCapturePresentation } from "./lib/presentation";
+import { applyCapturePresentation, capturePresentation, presentationKey, writeCapturePresentation, type CapturePresentation } from "./lib/presentation";
 import { ProtocolTriggerPanel } from "./components/ProtocolTriggerPanel";
 import { mcpCaptureAnalyzers, type McpCaptureStartedEvent, type McpCaptureFinishedEvent } from "./lib/mcpCapture";
 import {
@@ -1687,6 +1689,16 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   const [convertDialogOpen, setConvertDialogOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const [collabMenuOpen, setCollabMenuOpen] = useState(false);
+  const collabMenuRef = useRef<HTMLDivElement>(null);
+  const [collabVersion, setCollabVersion] = useState(0);
+  const [collabNotice, setCollabNotice] = useState<string | null>(null);
+  const [collabBusy, setCollabBusy] = useState(false);
+  const [editingClientName, setEditingClientName] = useState(false);
+  const [clientNameDraft, setClientNameDraft] = useState("");
+  const localScratchpadSessionsRef = useRef(new Set<string>());
+  const baselinePresentationRef = useRef(new Map<string, CapturePresentation>());
+  const controlledSessionsRef = useRef(new Set<string>());
   const [saveSessionId, setSaveSessionId] = useState<string | null>(null);
   const [themeRevision, setThemeRevision] = useState(0);
   const [analyzerInEdit, setAnalyzerInEdit] = useState<AnalyzerEditState | null>(null);
@@ -1786,6 +1798,34 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }, [exportMenuOpen]);
 
   useEffect(() => {
+    if (!collabMenuOpen) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (collabMenuRef.current && !collabMenuRef.current.contains(event.target as Node)) {
+        setCollabMenuOpen(false);
+        setEditingClientName(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setCollabMenuOpen(false);
+        setEditingClientName(false);
+      }
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [collabMenuOpen]);
+
+  useEffect(() => {
+    if (!collabNotice) return;
+    const timer = window.setTimeout(() => setCollabNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [collabNotice]);
+
+  useEffect(() => {
     let cancelled = false;
     const refresh = () => {
       void readLogStatus().then((status) => {
@@ -1867,8 +1907,13 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   );
   const editDisabledReason = remote && (!remoteOnline ? i18n.t("remote:offline")
     : !remote.connection.can_edit ? i18n.t("remote:editPermissionMissing") : undefined);
+  const activeHardwareBusyLock = useMemo(
+    () => (remote && activeSession ? remote.deviceBusyByOther(activeSession.selectedDevice) : null),
+    [remote, activeSession?.selectedDevice, collabVersion],
+  );
   const captureDisabledReason = remote && (!remoteOnline ? i18n.t("remote:offline")
     : !remote.connection.can_capture ? i18n.t("remote:capturePermissionMissing")
+    : activeHardwareBusyLock ? i18n.t("remote:hardwareBusyBy", { name: activeHardwareBusyLock.client_name })
     : activeSession?.readOnly ? i18n.t("remote:captureLocked") : undefined);
   const trimDisabledReason = remote && (editDisabledReason || (activeSession && !remote.owns(activeSession.id)
     ? i18n.t("remote:trimLocked") : undefined));
@@ -2100,29 +2145,53 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }, [receiveChannelLayout, updateSession]);
 
   const workbenchRefreshSequence = useRef(new Map<string, number>());
-  const refreshWorkbench = useCallback(async (sessionId: string) => {
+  const refreshWorkbench = useCallback(async (sessionId: string, force = false) => {
     if (!hasWorkbenchRuntime()) return;
+    if (!force && remote && !remote.controls(sessionId) && localScratchpadSessionsRef.current.has(sessionId)) {
+      return;
+    }
     const sequence = (workbenchRefreshSequence.current.get(sessionId) ?? 0) + 1;
     workbenchRefreshSequence.current.set(sessionId, sequence);
     try {
       let snapshot = await readWorkbenchSnapshot(sessionId);
       if (workbenchRefreshSequence.current.get(sessionId) !== sequence) return;
       const live = sessionsRef.current.find((session) => session.id === sessionId);
-      if (!snapshot.context.analyzers_initialized && live?.analyzers.length && (!remote || remote.connection.can_edit)) {
+      if (!snapshot.context.analyzers_initialized && live?.analyzers.length && (!remote || (remote.connection.can_edit && remote.controls(sessionId)))) {
         await replaceWorkbenchAnalyzers(snapshot, analyzerMetadataList(live.analyzers));
         snapshot = await readWorkbenchSnapshot(sessionId);
         if (workbenchRefreshSequence.current.get(sessionId) !== sequence) return;
       }
+      if (force) {
+        localScratchpadSessionsRef.current.delete(sessionId);
+      }
       const annotations = snapshot.annotations.filter((a) => a.kind === "channel_annotation").map(waveformAnnotationFromWorkbench);
       updateSession(sessionId, (session) => {
         const previous = session.workbenchSnapshot;
-        if (previous && sameCapture(previous.context, snapshot.context) && BigInt(previous.context.annotation_revision) > BigInt(snapshot.context.annotation_revision)) return session;
-        if (previous && sameCapture(previous.context, snapshot.context) && BigInt(previous.context.config_revision ?? "0") > BigInt(snapshot.context.config_revision ?? "0")) return session;
+        if (!force && previous && sameCapture(previous.context, snapshot.context) && BigInt(previous.context.annotation_revision) > BigInt(snapshot.context.annotation_revision)) return session;
+        if (!force && previous && sameCapture(previous.context, snapshot.context) && BigInt(previous.context.config_revision ?? "0") > BigInt(snapshot.context.config_revision ?? "0")) return session;
         const oldPresentation = previous && sameCapture(previous.context, snapshot.context) ? previous.presentation : undefined;
-        const presentation = oldPresentation && BigInt(oldPresentation.revision) > BigInt(snapshot.presentation?.revision ?? "0")
+        const presentation = !force && oldPresentation && BigInt(oldPresentation.revision) > BigInt(snapshot.presentation?.revision ?? "0")
           ? oldPresentation : snapshot.presentation;
-        const projected = presentation ? applyCapturePresentation(session, snapshot.context, presentation) : session;
-        return { ...projected, workbenchSnapshot: { ...snapshot, presentation }, analyzers: analyzersFromWorkbench(snapshot, session.analyzers), waveformAnnotations: annotations, timingMarkers: timingMarkersFromWorkbench(snapshot.annotations, session.timingMarkers) };
+        let projected = session;
+        if (presentation) {
+          projected = applyCapturePresentation(session, snapshot.context, presentation, undefined, force);
+        } else if (force) {
+          const baseline = baselinePresentationRef.current.get(sessionId);
+          if (baseline) {
+            projected = applyCapturePresentation(session, snapshot.context, { revision: "0", value: baseline }, undefined, true);
+          }
+        }
+        const nextSession: UiSession = {
+          ...projected,
+          workbenchSnapshot: { ...snapshot, presentation },
+          analyzers: analyzersFromWorkbench(snapshot, force ? [] : session.analyzers),
+          waveformAnnotations: annotations,
+          timingMarkers: timingMarkersFromWorkbench(snapshot.annotations, force ? [] : session.timingMarkers),
+        };
+        if (force || !localScratchpadSessionsRef.current.has(sessionId)) {
+          baselinePresentationRef.current.set(sessionId, capturePresentation(nextSession));
+        }
+        return nextSession;
       });
     } catch (error) {
       updateSession(sessionId, (session) => ({ ...session, message: String(error) }));
@@ -2137,7 +2206,23 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     const timer = window.setTimeout(() => {
       for (const session of sessionsRef.current) {
         const snapshot = session.workbenchSnapshot;
-        if (!snapshot?.context.finalized || !session.summary || session.busy || (remote && !snapshot.presentation && !remote.owns(session.id))) continue;
+        if (!snapshot?.context.finalized || !session.summary || session.busy) continue;
+        if (remote && !remote.controls(session.id)) {
+          const baseline = snapshot.presentation
+            ? presentationKey(snapshot.presentation.value)
+            : (() => {
+                const stored = baselinePresentationRef.current.get(session.id);
+                return stored ? presentationKey(stored) : undefined;
+              })();
+          if (baseline !== undefined && presentationKey(capturePresentation(session)) !== baseline) {
+            if (!localScratchpadSessionsRef.current.has(session.id)) {
+              localScratchpadSessionsRef.current.add(session.id);
+              setCollabVersion((v) => v + 1);
+            }
+          }
+          continue;
+        }
+        if (remote && !snapshot.presentation && !remote.owns(session.id)) continue;
         if (pendingPresentationEdits.current.has(session.id)) continue;
         const value = capturePresentation(session);
         const key = presentationKey(value);
@@ -2151,7 +2236,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             const current = live.workbenchSnapshot;
             if (!current || !sameCapture(current.context, snapshot.context)
               || BigInt(current.presentation?.revision ?? "0") > BigInt(presentation.revision)) return live;
-            return { ...applyCapturePresentation(live, current.context, presentation, value), workbenchSnapshot: { ...current, presentation } };
+            const next = { ...applyCapturePresentation(live, current.context, presentation, value), workbenchSnapshot: { ...current, presentation } };
+            baselinePresentationRef.current.set(session.id, capturePresentation(next));
+            return next;
           });
         }).catch((error) => {
           failedPresentationEdits.current.set(session.id, attempt);
@@ -2161,7 +2248,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       }
     }, 160);
     return () => window.clearTimeout(timer);
-  }, [sessions, remote, remoteOnline, refreshWorkbench, updateSession]);
+  }, [sessions, remote, remoteOnline, collabVersion, refreshWorkbench, updateSession]);
 
   const pendingAnalyzerEdits = useRef(new Set<string>());
   async function changeSharedAnalyzerSettings(sessionId: string, updater: (session: UiSession) => UiSession, expected?: WorkbenchSnapshot | null) {
@@ -2173,6 +2260,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     }
     const proposed = updater(live);
     const reconciled = { ...proposed, analyzers: reconcileHlaAnalyzers(live.analyzers, proposed.analyzers) };
+    if (remote && !remote.controls(sessionId)) {
+      localScratchpadSessionsRef.current.add(sessionId);
+      setCollabVersion((v) => v + 1);
+      updateSession(sessionId, () => reconciled);
+      return true;
+    }
     if (!hasWorkbenchRuntime() || !live.summary || live.busy) {
       updateSession(sessionId, () => reconciled);
       return true;
@@ -2219,20 +2312,24 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   const receiveWorkbenchResult = useCallback((result: AnnotationResult) => {
-    // Repair event gaps outside React's state updater (which may run twice).
-    const previous = sessionsRef.current.find((s) => s.id === result.capture.session_id)?.workbenchSnapshot;
-    if (!previous || (sameCapture(previous.context, result.capture) && BigInt(result.annotation_revision) > BigInt(previous.context.annotation_revision) + 1n)) {
-      void refreshWorkbench(result.capture.session_id);
+    const sid = result.capture.session_id;
+    if (remote && !remote.controls(sid) && localScratchpadSessionsRef.current.has(sid)) {
       return;
     }
-    updateSession(result.capture.session_id, (session) => {
+    // Repair event gaps outside React's state updater (which may run twice).
+    const previous = sessionsRef.current.find((s) => s.id === sid)?.workbenchSnapshot;
+    if (!previous || (sameCapture(previous.context, result.capture) && BigInt(result.annotation_revision) > BigInt(previous.context.annotation_revision) + 1n)) {
+      void refreshWorkbench(sid);
+      return;
+    }
+    updateSession(sid, (session) => {
       if (!session.workbenchSnapshot) return session;
       const snapshot = applyWorkbenchResult(session.workbenchSnapshot, result);
       if (!snapshot || snapshot === session.workbenchSnapshot) return session;
       return { ...session, workbenchSnapshot: snapshot, waveformAnnotations: snapshot.annotations.filter((a) => a.kind === "channel_annotation").map(waveformAnnotationFromWorkbench),
         timingMarkers: timingMarkersFromWorkbench(snapshot.annotations, session.timingMarkers) };
     });
-  }, [refreshWorkbench, updateSession]);
+  }, [remote, refreshWorkbench, updateSession]);
 
   const workbenchCaptureSignature = sessions.map((s) => `${s.id}:${s.summary?.metadata.captured_at ?? ""}:${s.summary?.metadata.sample_count ?? 0}:${s.busy}`).join("|");
   useEffect(() => {
@@ -2375,7 +2472,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                 ? job.summary : { metadata: record.metadata, bytes: record.bytes };
               const was = previous.get(record.id);
               const same = was?.capture_id === record.capture.capture_id;
-              if (existing && same && existing.busy === busy &&
+              const nextReadOnly = !record.owned || !remote.connection.can_capture || (!job && (!existing || existing.readOnly));
+              if (existing && same && existing.busy === busy && existing.readOnly === nextReadOnly &&
                 existing.summary?.metadata.sample_count === summary.metadata.sample_count &&
                 existing.summary.metadata.trigger?.sample_index === summary.metadata.trigger?.sample_index) continue;
               const title = record.metadata.source_device || record.id;
@@ -2390,13 +2488,18 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
               if (existing?.busy && !busy) {
                 next = { ...next, ...completedCaptureViewport(session, summary, preferencesRef.current.panToTrigger) };
               }
-              next = { ...next, busy, readOnly: !record.owned || !remote.connection.can_capture || (!job && (!existing || session.readOnly)),
+              next = { ...next, busy, readOnly: nextReadOnly,
                 message: job?.error ?? statusT(busy ? "capturing" : "captureComplete") };
               if (existing) sessions[index] = next;
               else sessions.push(next);
             }
             return sessions.length === current.length && sessions.every((session, index) => session === current[index]) ? current : sessions;
           });
+          for (const record of visible) {
+            if (remote.controls(record.id)) controlledSessionsRef.current.add(record.id);
+            else controlledSessionsRef.current.delete(record.id);
+          }
+          setCollabVersion((v) => v + 1);
           setActiveSessionId((current) => current && !removed.has(current) ? current : visible[0]?.id ?? null);
         }
       } catch (error) {
@@ -2413,6 +2516,28 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           void refreshWorkbench(notice.capture.session_id);
         }
         if (notice.kind === "session_released") void sync();
+      } else if (event.kind === "session_control_changed") {
+        const wasController = controlledSessionsRef.current.has(event.session_id);
+        const isNowController = event.controller?.id === remote.connection.client.id;
+        if (isNowController) controlledSessionsRef.current.add(event.session_id);
+        else controlledSessionsRef.current.delete(event.session_id);
+        setCollabVersion((v) => v + 1);
+        if (!wasController && isNowController) {
+          // Option A: align unconditionally to shared snapshot on control handoff.
+          localScratchpadSessionsRef.current.delete(event.session_id);
+          failedPresentationEdits.current.delete(event.session_id);
+          setCollabNotice(i18n.t("remote:collabControlGranted"));
+          void refreshWorkbench(event.session_id, true);
+        }
+        void sync();
+      } else if (event.kind === "control_requested" || event.kind === "clients_changed") {
+        setCollabVersion((v) => v + 1);
+        void sync();
+      } else if (event.kind === "control_request_denied") {
+        setCollabVersion((v) => v + 1);
+        if (event.requester_id === remote.connection.client.id) {
+          setCollabNotice(i18n.t("remote:collabControlDenied", { name: event.controller_name }));
+        }
       } else if (event.kind === "capture_progress") {
         if (event.session_id !== captureSessionRef.current) {
           queueCaptureUiUpdate(event.session_id, { progress: event.progress, memoryUsage: event.usage });
@@ -4720,7 +4845,14 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session) return;
     const next = updater(session.timingMarkers);
-    if (!hasWorkbenchRuntime()) { updateSession(sessionId, (s) => ({ ...s, timingMarkers: next })); return; }
+    if (!hasWorkbenchRuntime() || (remote && !remote.controls(sessionId))) {
+      if (remote) {
+        localScratchpadSessionsRef.current.add(sessionId);
+        setCollabVersion((v) => v + 1);
+      }
+      updateSession(sessionId, (s) => ({ ...s, timingMarkers: next }));
+      return;
+    }
     const snapshot = session.workbenchSnapshot;
     if (!snapshot || session.busy) { updateSession(sessionId, (s) => ({ ...s, message: annotationsT("syncPending") })); return; }
     if (expectedToken && expectedToken !== workbenchEditToken(snapshot)) {
@@ -4741,7 +4873,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function undoAnnotations(sessionId: string) {
-    if (editDisabledReason) return;
+    if (editDisabledReason || (remote && !remote.controls(sessionId))) return;
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session?.workbenchSnapshot?.undo_batch_id || session.busy) return;
     try { receiveWorkbenchResult(await undoWorkbenchAnnotations(session.workbenchSnapshot)); await refreshWorkbench(sessionId); }
@@ -4758,13 +4890,17 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       sample: clampWaveformAnnotationSample(annotation.sample, waveformAnnotationTotalSamples()),
       title: annotation.title.trim().slice(0, WAVEFORM_ANNOTATION_TITLE_LIMIT),
     };
-    if (hasWorkbenchRuntime()) {
+    if (hasWorkbenchRuntime() && !(remote && !remote.controls(session.id))) {
       const snapshot = session.annotationEditor?.snapshot ?? session.workbenchSnapshot;
       const previous = snapshot?.annotations.find((a) => a.id === saved.id);
       const operation: AnnotationOperation = { op: previous ? "update" : "create", id: saved.id, annotation: waveformAnnotationInput(saved, previous) };
       if (!(await commitWaveformAnnotationOperations(session, [operation], snapshot))) return;
       updateSession(session.id, (current) => ({ ...current, annotationEditor: null, selectedAnnotationId: saved.id, message: annotationsT("saved") }));
       return;
+    }
+    if (remote) {
+      localScratchpadSessionsRef.current.add(session.id);
+      setCollabVersion((v) => v + 1);
     }
     updateSession(session.id, (current) => ({
       ...current,
@@ -4780,12 +4916,16 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   async function deleteWaveformAnnotation(id: string) {
     const session = activeSession;
     if (!session) return;
-    if (hasWorkbenchRuntime()) {
+    if (hasWorkbenchRuntime() && !(remote && !remote.controls(session.id))) {
       const snapshot = session.annotationEditor?.annotation.id === id ? session.annotationEditor.snapshot : session.workbenchSnapshot;
       if (!(await commitWaveformAnnotationOperations(session, [{ op: "delete", id }], snapshot))) return;
       updateSession(session.id, (current) => ({ ...current, annotationEditor: current.annotationEditor?.annotation.id === id ? null : current.annotationEditor,
         selectedAnnotationId: current.selectedAnnotationId === id ? null : current.selectedAnnotationId, message: annotationsT("deleted") }));
       return;
+    }
+    if (remote) {
+      localScratchpadSessionsRef.current.add(session.id);
+      setCollabVersion((v) => v + 1);
     }
     updateSession(session.id, (current) => ({
       ...current,
@@ -4808,7 +4948,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     const session = activeSession;
     if (!session || session.busy) return;
     const clamped = clampWaveformAnnotationSample(sample, waveformAnnotationTotalSamples());
-    if (hasWorkbenchRuntime()) {
+    if (hasWorkbenchRuntime() && !(remote && !remote.controls(session.id))) {
       if (token && token !== workbenchEditToken(session.workbenchSnapshot)) {
         await refreshWorkbench(session.id);
         updateSession(session.id, (s) => ({ ...s, message: annotationsT("versionConflict") }));
@@ -4819,6 +4959,10 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       await commitWaveformAnnotationOperations(session, [{ op: "update", id,
         annotation: waveformAnnotationInput({ ...annotation, sample: clamped }, session.workbenchSnapshot?.annotations.find((a) => a.id === id)) }]);
       return;
+    }
+    if (remote) {
+      localScratchpadSessionsRef.current.add(session.id);
+      setCollabVersion((v) => v + 1);
     }
     updateSession(session.id, (current) => ({
       ...current,
@@ -6449,6 +6593,158 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     : null;
 
   const saveSession = sessions.find((session) => session.id === saveSessionId);
+
+  const remoteClients = remote ? remote.clients() : [];
+  const remoteHardwareBusy = remote ? remote.hardwareBusy() : [];
+  const canControlRemote = Boolean(remote && (remote.connection.can_edit || remote.connection.can_capture));
+  const activeSessionControlsMe = Boolean(remote && activeSession && remote.controls(activeSession.id));
+  const activeSessionController = remote && activeSession ? remote.controllerOf(activeSession.id) : null;
+  const activeSessionPendingRequest = remote && activeSession ? remote.pendingRequestOf(activeSession.id) : null;
+  const activeSessionHasScratchpad = Boolean(
+    remote && activeSession && !activeSessionControlsMe && localScratchpadSessionsRef.current.has(activeSession.id),
+  );
+  const incomingControlRequest = (() => {
+    if (!remote) return null;
+    if (activeSession && activeSessionControlsMe && activeSessionPendingRequest) {
+      return { sessionId: activeSession.id, sessionName: activeSession.name, request: activeSessionPendingRequest };
+    }
+    for (const s of sessions) {
+      if (remote.controls(s.id)) {
+        const req = remote.pendingRequestOf(s.id);
+        if (req) return { sessionId: s.id, sessionName: s.name, request: req };
+      }
+    }
+    return null;
+  })();
+  // Keep collabVersion referenced so React re-evaluates remote snapshots.
+  void collabVersion;
+
+  async function handleClaimControl(sessionId: string) {
+    if (!remote || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      await remote.claimControl(sessionId);
+      controlledSessionsRef.current.add(sessionId);
+      localScratchpadSessionsRef.current.delete(sessionId);
+      failedPresentationEdits.current.delete(sessionId);
+      setCollabNotice(i18n.t("remote:collabControlGranted"));
+      setCollabVersion((v) => v + 1);
+      await refreshWorkbench(sessionId, true);
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  async function handleRequestControl(sessionId: string) {
+    if (!remote || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      const result = await remote.requestControl(sessionId);
+      setCollabVersion((v) => v + 1);
+      if (result.granted) {
+        controlledSessionsRef.current.add(sessionId);
+        localScratchpadSessionsRef.current.delete(sessionId);
+        failedPresentationEdits.current.delete(sessionId);
+        setCollabNotice(i18n.t("remote:collabControlGranted"));
+        await refreshWorkbench(sessionId, true);
+      }
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  async function handleRespondControl(sessionId: string, approve: boolean, requesterId?: string) {
+    if (!remote || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      await remote.respondControlRequest(sessionId, approve, requesterId);
+      if (approve) controlledSessionsRef.current.delete(sessionId);
+      setCollabVersion((v) => v + 1);
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  async function handleTransferControl(sessionId: string, targetClientId: string) {
+    if (!remote || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      await remote.transferControl(sessionId, targetClientId);
+      controlledSessionsRef.current.delete(sessionId);
+      setCollabVersion((v) => v + 1);
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  async function handleReleaseControl(sessionId: string) {
+    if (!remote || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      await remote.releaseControl(sessionId);
+      controlledSessionsRef.current.delete(sessionId);
+      setCollabVersion((v) => v + 1);
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  async function handleSyncSharedView(sessionId: string) {
+    if (!remote || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      localScratchpadSessionsRef.current.delete(sessionId);
+      setCollabVersion((v) => v + 1);
+      await refreshWorkbench(sessionId, true);
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  async function handleRenameClient() {
+    if (!remote || collabBusy) return;
+    const trimmed = clientNameDraft.trim();
+    if (!trimmed) return;
+    setCollabBusy(true);
+    try {
+      await remote.renameClient(trimmed);
+      setEditingClientName(false);
+      setCollabVersion((v) => v + 1);
+    } catch (error) {
+      setCollabNotice(String(error));
+    } finally {
+      setCollabBusy(false);
+    }
+  }
+
+  const collabPillTone = !canControlRemote
+    ? "neutral"
+    : activeSessionControlsMe
+      ? "controlling"
+      : activeSessionController
+        ? "local"
+        : "unclaimed";
+  const collabPillLabel = !canControlRemote
+    ? i18n.t("remote:collabViewOnly")
+    : activeSessionControlsMe
+      ? i18n.t("remote:collabControlling")
+      : activeSessionController
+        ? i18n.t("remote:collabLocalOnly", { name: activeSessionController.name })
+        : i18n.t("remote:collabUnclaimed");
+  const onlineBrowserCount = Math.max(1, remoteClients.filter((c) => c.online !== false).length);
+
   return (
     <main className="logic-root"
       onDragOver={remote ? (event) => {
@@ -6470,6 +6766,206 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             <FolderOpen size={14} />
             {t("open")}
           </button>}
+          {remote && (
+            <div className="windowBarMenuAnchor" ref={collabMenuRef}>
+              <button
+                className={`tool-button text-tool remoteCollabPill ${collabPillTone} ${collabMenuOpen ? "active" : ""}`}
+                type="button"
+                aria-expanded={collabMenuOpen}
+                aria-haspopup="menu"
+                data-testid="remote-collab-trigger"
+                onClick={() => setCollabMenuOpen((open) => !open)}
+              >
+                <span className={`remoteCollabDot ${collabPillTone}`} />
+                <span className="remoteCollabPillText">{collabPillLabel}</span>
+                <span className="remoteCollabCount">
+                  <Users size={11} />
+                  {onlineBrowserCount}
+                </span>
+                {incomingControlRequest && <span className="remoteCollabAlertDot" />}
+                <ChevronDown size={12} />
+              </button>
+              {collabMenuOpen && (
+                <div className="windowBarDropdownMenu remoteCollabMenu" role="menu" data-testid="remote-collab-popover">
+                  <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabYourIdentity")}</div>
+                  <div className="remoteCollabIdentityRow">
+                    {editingClientName ? (
+                      <form
+                        className="remoteCollabRenameForm"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void handleRenameClient();
+                        }}
+                      >
+                        <input
+                          value={clientNameDraft}
+                          maxLength={80}
+                          autoFocus
+                          onChange={(event) => setClientNameDraft(event.target.value)}
+                        />
+                        <button type="submit" disabled={collabBusy || !clientNameDraft.trim()}>
+                          {i18n.t("remote:collabRenameSave")}
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="remoteCollabName">{remote.connection.client.name}</span>
+                        <button
+                          type="button"
+                          className="remoteCollabInlineBtn"
+                          onClick={() => {
+                            setClientNameDraft(remote.connection.client.name);
+                            setEditingClientName(true);
+                          }}
+                        >
+                          <Pencil size={11} />
+                          {i18n.t("remote:collabRename")}
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {activeSession && canControlRemote && (
+                    <>
+                      <div className="windowBarMenuDivider" role="separator" />
+                      <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabSessionControl")}</div>
+                      <p className="remoteCollabHint">
+                        {activeSessionControlsMe
+                          ? i18n.t("remote:collabYouControl")
+                          : activeSessionController
+                            ? i18n.t("remote:collabControlledBy", { name: activeSessionController.name })
+                            : i18n.t("remote:collabNoController")}
+                      </p>
+                      {activeSessionControlsMe ? (
+                        <>
+                          {activeSessionPendingRequest && (
+                            <div className="remoteCollabRequestBox">
+                              <span>
+                                {i18n.t("remote:collabIncomingRequest", { name: activeSessionPendingRequest.requester_name })}
+                              </span>
+                              <div className="remoteCollabRequestActions">
+                                <button
+                                  type="button"
+                                  className="remoteCollabApproveBtn"
+                                  disabled={collabBusy}
+                                  onClick={() => void handleRespondControl(activeSession.id, true, activeSessionPendingRequest.requester_id)}
+                                >
+                                  {i18n.t("remote:collabApprove")}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={collabBusy}
+                                  onClick={() => void handleRespondControl(activeSession.id, false, activeSessionPendingRequest.requester_id)}
+                                >
+                                  {i18n.t("remote:collabDeny")}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {remoteClients.filter((c) => c.id !== remote.connection.client.id && c.online !== false).length > 0 && (
+                            <>
+                              <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabTransferTo")}</div>
+                              {remoteClients
+                                .filter((c) => c.id !== remote.connection.client.id && c.online !== false)
+                                .map((peer) => (
+                                  <button
+                                    key={peer.id}
+                                    className="windowBarMenuItem"
+                                    type="button"
+                                    disabled={collabBusy}
+                                    onClick={() => void handleTransferControl(activeSession.id, peer.id)}
+                                  >
+                                    <span>{peer.name}</span>
+                                    <ArrowRightLeft size={12} />
+                                  </button>
+                                ))}
+                            </>
+                          )}
+                          <button
+                            className="windowBarMenuItem"
+                            type="button"
+                            disabled={collabBusy}
+                            onClick={() => void handleReleaseControl(activeSession.id)}
+                          >
+                            <span>{i18n.t("remote:collabReleaseControl")}</span>
+                          </button>
+                        </>
+                      ) : activeSessionController ? (
+                        <>
+                          {activeSessionPendingRequest?.requester_id === remote.connection.client.id ? (
+                            <p className="remoteCollabPendingNote">
+                              {i18n.t("remote:collabRequestPending", { name: activeSessionController.name })}
+                            </p>
+                          ) : (
+                            <button
+                              className="windowBarMenuItem remoteCollabPrimaryItem"
+                              type="button"
+                              disabled={collabBusy}
+                              onClick={() => void handleRequestControl(activeSession.id)}
+                            >
+                              <span>{i18n.t("remote:collabRequestControl")}</span>
+                            </button>
+                          )}
+                          {activeSessionHasScratchpad && (
+                            <button
+                              className="windowBarMenuItem"
+                              type="button"
+                              disabled={collabBusy}
+                              onClick={() => void handleSyncSharedView(activeSession.id)}
+                            >
+                              <span>{i18n.t("remote:collabSyncShared")}</span>
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          className="windowBarMenuItem remoteCollabPrimaryItem"
+                          type="button"
+                          disabled={collabBusy}
+                          onClick={() => void handleClaimControl(activeSession.id)}
+                        >
+                          <span>{i18n.t("remote:collabClaimControl")}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {remoteHardwareBusy.length > 0 && (
+                    <>
+                      <div className="windowBarMenuDivider" role="separator" />
+                      <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabHardwareStatus")}</div>
+                      {remoteHardwareBusy.map((lock) => (
+                        <div className="remoteCollabHardwareRow" key={lock.job_id}>
+                          <code>{lock.device_id || "default"}</code>
+                          <span>{lock.client_name}</span>
+                        </div>
+                      ))}
+                    </>
+                  )}
+
+                  <div className="windowBarMenuDivider" role="separator" />
+                  <div className="windowBarMenuSectionLabel">
+                    {i18n.t("remote:collabOnlineBrowsers")} ({remoteClients.length})
+                  </div>
+                  <div className="remoteCollabClientList">
+                    {remoteClients.map((peer) => {
+                      const isMe = peer.id === remote.connection.client.id;
+                      const isController = activeSessionController?.id === peer.id;
+                      return (
+                        <div className="remoteCollabClientRow" key={peer.id}>
+                          <span className={`remotePresenceDot ${peer.online === false ? "offline" : "online"}`} />
+                          <span className="remoteCollabClientName">{peer.name}</span>
+                          {isMe && <span className="remoteCollabTag">{i18n.t("remote:collabYouBadge")}</span>}
+                          {isController && <span className="remoteCollabTag controller">{i18n.t("remote:collabControllerBadge")}</span>}
+                          {peer.online === false && <span className="remoteCollabTag offline">{i18n.t("remote:collabOfflineBadge")}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {remote && <button className="tool-button text-tool" type="button" onClick={onRemoteLogout} title={i18n.t("remote:logout")}>
             <LogOut size={14} />
             {i18n.t("remote:logout")}
@@ -6576,6 +7072,52 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             </div>
           )}
         </WorkbenchWindowBar>
+
+        {remote && incomingControlRequest && (
+          <div className="remoteCollabBanner" role="status" data-testid="remote-control-request-banner">
+            <span>
+              {i18n.t("remote:collabIncomingRequest", { name: incomingControlRequest.request.requester_name })}
+              {incomingControlRequest.sessionId !== activeSession?.id ? ` (${incomingControlRequest.sessionName})` : ""}
+            </span>
+            <div className="remoteCollabBannerActions">
+              <button
+                type="button"
+                className="remoteCollabApproveBtn"
+                disabled={collabBusy}
+                onClick={() =>
+                  void handleRespondControl(
+                    incomingControlRequest.sessionId,
+                    true,
+                    incomingControlRequest.request.requester_id,
+                  )
+                }
+              >
+                {i18n.t("remote:collabApprove")}
+              </button>
+              <button
+                type="button"
+                disabled={collabBusy}
+                onClick={() =>
+                  void handleRespondControl(
+                    incomingControlRequest.sessionId,
+                    false,
+                    incomingControlRequest.request.requester_id,
+                  )
+                }
+              >
+                {i18n.t("remote:collabDeny")}
+              </button>
+            </div>
+          </div>
+        )}
+        {remote && !incomingControlRequest && collabNotice && (
+          <div className="remoteCollabBanner notice" role="status">
+            <span>{collabNotice}</span>
+            <button type="button" className="remoteCollabDismissBtn" onClick={() => setCollabNotice(null)} aria-label="Dismiss">
+              <X size={12} />
+            </button>
+          </div>
+        )}
 
         <section className={`mainArea ${activeSession ? "" : "emptySession"}`}>
           <section className="graphRowsMain">

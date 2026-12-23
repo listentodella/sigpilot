@@ -4,6 +4,8 @@ mod auth;
 pub mod events;
 mod operations;
 
+pub use auth::MAX_CLIENTS;
+
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Request, State},
@@ -244,12 +246,35 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ControlRequest {
+    pub requester_id: String,
+    pub requester_name: String,
+    pub requested_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SessionControl {
+    pub controller_id: Option<String>,
+    pub controller_name: Option<String>,
+    pub pending_request: Option<ControlRequest>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionControlSummary {
+    pub session_id: String,
+    pub controller_id: Option<String>,
+    pub controller_name: Option<String>,
+    pub pending_request: Option<ControlRequest>,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Status {
     pub enabled: bool,
     pub settings: Settings,
     pub access_code: Option<String>,
     pub clients: Vec<auth::Client>,
+    pub session_controls: Vec<SessionControlSummary>,
 }
 impl Default for Status {
     fn default() -> Self {
@@ -258,6 +283,7 @@ impl Default for Status {
             settings: Settings::default(),
             access_code: None,
             clients: vec![],
+            session_controls: vec![],
         }
     }
 }
@@ -274,6 +300,8 @@ pub struct CaptureJob {
     #[serde(skip)]
     owner: String,
     #[serde(skip)]
+    owner_name: String,
+    #[serde(skip)]
     cancel_requested: bool,
 }
 pub(crate) struct Service {
@@ -286,7 +314,8 @@ pub(crate) struct Service {
     pub cookie: String,
     pub authorization: Mutex<auth::Authorization>,
     pub jobs: Mutex<Vec<CaptureJob>>,
-    pub owners: Mutex<std::collections::HashMap<String, String>>,
+    pub session_controls: Mutex<std::collections::HashMap<String, SessionControl>>,
+    pub remote_sessions: Mutex<std::collections::HashSet<String>>,
     pub permits: Arc<Semaphore>,
     viewports: Mutex<operations::Viewports>,
     analysis: analysis::Analysis,
@@ -300,6 +329,156 @@ impl Service {
         let host = request.headers().get(header::HOST)?.to_str().ok()?;
         let idx = self.hosts.iter().position(|h| h == host)?;
         self.origins.get(idx).map(String::as_str)
+    }
+
+    pub(crate) fn prune_stale_controllers(&self) {
+        let online_ids = self.authorization.lock().unwrap().online_client_ids();
+        let active_capture_sessions: std::collections::HashSet<String> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|j| j.state == "running")
+            .map(|j| j.session_id.clone())
+            .collect();
+        let mut changed = Vec::<(String, SessionControl)>::new();
+        {
+            let mut controls = self.session_controls.lock().unwrap();
+            for (session_id, control) in controls.iter_mut() {
+                let mut dirty = false;
+                if let Some(controller_id) = &control.controller_id {
+                    if !online_ids.contains(controller_id)
+                        && !active_capture_sessions.contains(session_id)
+                    {
+                        control.controller_id = None;
+                        control.controller_name = None;
+                        dirty = true;
+                    }
+                }
+                if let Some(req) = &control.pending_request {
+                    if !online_ids.contains(&req.requester_id) || control.controller_id.is_none() {
+                        control.pending_request = None;
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    changed.push((session_id.clone(), control.clone()));
+                }
+            }
+        }
+        for (session_id, control) in changed {
+            self.publish_session_control(&session_id, &control);
+        }
+    }
+
+    pub(crate) fn release_client_resources(&self, client_id: &str) {
+        self.viewports.lock().unwrap().remove_client(client_id);
+        let mut changed = Vec::<(String, SessionControl)>::new();
+        {
+            let mut controls = self.session_controls.lock().unwrap();
+            for (session_id, control) in controls.iter_mut() {
+                let mut dirty = false;
+                if control.controller_id.as_deref() == Some(client_id) {
+                    control.controller_id = None;
+                    control.controller_name = None;
+                    control.pending_request = None;
+                    dirty = true;
+                } else if control
+                    .pending_request
+                    .as_ref()
+                    .is_some_and(|req| req.requester_id == client_id)
+                {
+                    control.pending_request = None;
+                    dirty = true;
+                }
+                if dirty {
+                    changed.push((session_id.clone(), control.clone()));
+                }
+            }
+        }
+        for (session_id, control) in changed {
+            self.publish_session_control(&session_id, &control);
+        }
+        self.events.publish(json!({"kind": "clients_changed"}));
+    }
+
+    pub(crate) fn publish_session_control(&self, session_id: &str, control: &SessionControl) {
+        self.events.publish(json!({
+            "kind": "session_control_changed",
+            "session_id": session_id,
+            "controller": control.controller_id.as_ref().map(|id| json!({
+                "id": id,
+                "name": control.controller_name.as_deref().unwrap_or("Browser"),
+            })),
+            "pending_request": control.pending_request,
+        }));
+    }
+
+    pub(crate) fn update_client_display_name(&self, client_id: &str, new_name: &str) {
+        let mut changed = Vec::<(String, SessionControl)>::new();
+        {
+            let mut controls = self.session_controls.lock().unwrap();
+            for (session_id, control) in controls.iter_mut() {
+                let mut dirty = false;
+                if control.controller_id.as_deref() == Some(client_id) {
+                    control.controller_name = Some(new_name.to_string());
+                    dirty = true;
+                }
+                if let Some(req) = control.pending_request.as_mut() {
+                    if req.requester_id == client_id {
+                        req.requester_name = new_name.to_string();
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    changed.push((session_id.clone(), control.clone()));
+                }
+            }
+        }
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            for job in jobs.iter_mut() {
+                if job.owner == client_id {
+                    job.owner_name = new_name.to_string();
+                }
+            }
+        }
+        for (session_id, control) in changed {
+            self.publish_session_control(&session_id, &control);
+        }
+        self.events.publish(json!({"kind": "clients_changed"}));
+    }
+
+    pub(crate) fn require_controller(&self, session_id: &str, client: &auth::Client) -> Result<(), String> {
+        self.prune_stale_controllers();
+        let mut publish: Option<SessionControl> = None;
+        {
+            let mut controls = self.session_controls.lock().unwrap();
+            let entry = controls.entry(session_id.to_string()).or_default();
+            match &entry.controller_id {
+                Some(current_id) if current_id == &client.id => {
+                    if entry.controller_name.as_deref() != Some(client.name.as_str()) {
+                        entry.controller_name = Some(client.name.clone());
+                    }
+                }
+                Some(_) => {
+                    let holder = entry.controller_name.as_deref().unwrap_or("another browser");
+                    return Err(format!(
+                        "This session is controlled by {holder}. Request control to sync edits."
+                    ));
+                }
+                None => {
+                    entry.controller_id = Some(client.id.clone());
+                    entry.controller_name = Some(client.name.clone());
+                    entry.pending_request = None;
+                    publish = Some(entry.clone());
+                }
+            }
+        }
+        if let Some(control) = publish {
+            self.publish_session_control(session_id, &control);
+        }
+        Ok(())
     }
 }
 
@@ -349,11 +528,12 @@ impl RemoteServer {
             cookie: format!("sigpilot_remote_{}", uuid::Uuid::new_v4().simple()),
             authorization: Mutex::new(auth::Authorization::new(code.as_deref())),
             jobs: Mutex::new(vec![]),
-            owners: Mutex::default(),
-            permits: Arc::new(Semaphore::new(2)),
+            session_controls: Mutex::default(),
+            remote_sessions: Mutex::default(),
+            permits: Arc::new(Semaphore::new(6)),
             viewports: Mutex::default(),
             analysis: Default::default(),
-            polls: Arc::new(Semaphore::new(16)),
+            polls: Arc::new(Semaphore::new(32)),
             directory,
             assets,
         });
@@ -374,18 +554,65 @@ impl RemoteServer {
         })
     }
     pub fn status(&self) -> Status {
+        self.service.prune_stale_controllers();
+        let session_controls = self
+            .service
+            .session_controls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(session_id, control)| SessionControlSummary {
+                session_id: session_id.clone(),
+                controller_id: control.controller_id.clone(),
+                controller_name: control.controller_name.clone(),
+                pending_request: control.pending_request.clone(),
+            })
+            .collect();
         Status {
             enabled: !self.task.is_finished(),
             settings: self.service.settings.clone(),
             access_code: self.access_code.clone(),
             clients: self.service.authorization.lock().unwrap().clients(),
+            session_controls,
         }
     }
     pub fn revoke(&self, id: &str) {
         self.service.authorization.lock().unwrap().revoke(id);
+        self.service.release_client_resources(id);
         self.service
             .events
             .publish(json!({"kind":"authorization_changed"}));
+    }
+    pub fn transfer_session_control(
+        &self,
+        session_id: &str,
+        target_client_id: Option<&str>,
+    ) -> Result<(), String> {
+        let target = match target_client_id {
+            Some(id) => {
+                let client = self
+                    .service
+                    .authorization
+                    .lock()
+                    .unwrap()
+                    .client_by_id(id)
+                    .ok_or_else(|| "Target browser is not connected".to_string())?;
+                Some((client.id, client.name))
+            }
+            None => None,
+        };
+        let next = SessionControl {
+            controller_id: target.as_ref().map(|(id, _)| id.clone()),
+            controller_name: target.map(|(_, name)| name),
+            pending_request: None,
+        };
+        self.service
+            .session_controls
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), next.clone());
+        self.service.publish_session_control(session_id, &next);
+        Ok(())
     }
     pub async fn stop(mut self) {
         self.service.authorization.lock().unwrap().clear();
@@ -506,17 +733,45 @@ async fn login(State(s): State<Arc<Service>>, request: Request) -> Response {
     admission_response(&s, is_https, grant)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicConnectBody {
+    #[serde(default)]
+    name: Option<String>,
+}
+
 async fn connect_public(State(s): State<Arc<Service>>, request: Request) -> Response {
     let is_https = s
         .matched_origin(&request)
         .is_some_and(|origin| origin.starts_with("https:"));
-    let mut auth = s.authorization.lock().unwrap();
-    if auth.is_public() {
-        if let Some(client) = request_client(&s, &request, &mut auth) {
-            return connection_response(&s, Some(client));
+    let existing = {
+        let mut auth = s.authorization.lock().unwrap();
+        if auth.is_public() {
+            request_client(&s, &request, &mut auth)
+        } else {
+            None
         }
+    };
+    if let Some(client) = existing {
+        return connection_response(&s, Some(client));
     }
-    admission_response(&s, is_https, auth.connect_public())
+    let body = axum::body::to_bytes(request.into_body(), 1024)
+        .await
+        .ok()
+        .and_then(|bytes| {
+            if bytes.is_empty() {
+                None
+            } else {
+                serde_json::from_slice::<PublicConnectBody>(&bytes).ok()
+            }
+        });
+    let preferred_name = body.and_then(|b| b.name);
+    let grant = s
+        .authorization
+        .lock()
+        .unwrap()
+        .connect_public(preferred_name.as_deref());
+    admission_response(&s, is_https, grant)
 }
 
 fn admission_response(
@@ -526,6 +781,7 @@ fn admission_response(
 ) -> Response {
     match grant {
         Ok((token, client)) => {
+            s.events.publish(json!({"kind": "clients_changed"}));
             let cookie = format!(
                 "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800{}",
                 s.cookie,
@@ -538,9 +794,42 @@ fn admission_response(
         }
         Err(auth::LoginError::RateLimited) => failure(StatusCode::TOO_MANY_REQUESTS, "Too many attempts; wait 30 seconds"),
         Err(auth::LoginError::InvalidCode) => failure(StatusCode::UNAUTHORIZED, "Invalid access code"),
-        Err(auth::LoginError::Occupied) => failure(StatusCode::CONFLICT, "Another browser is connected. Ask it to sign out or revoke its access on the host."),
+        Err(auth::LoginError::Occupied) => failure(StatusCode::CONFLICT, "The remote workbench has reached its concurrent browser limit. Ask a connected browser to disconnect or revoke access on the host."),
         Err(auth::LoginError::Unavailable) => failure(StatusCode::FORBIDDEN, "This connection method is not enabled"),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameClient {
+    name: String,
+}
+
+async fn rename_client(
+    State(s): State<Arc<Service>>,
+    Extension(client): Extension<auth::Client>,
+    request: Request,
+) -> Response {
+    let Ok(body) = axum::body::to_bytes(request.into_body(), 1024).await else {
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "Invalid rename body");
+    };
+    let Ok(input) = serde_json::from_slice::<RenameClient>(&body) else {
+        return failure(StatusCode::BAD_REQUEST, "Invalid browser name");
+    };
+    let trimmed = input.name.trim();
+    if trimmed.is_empty() || trimmed.len() > 240 {
+        return failure(StatusCode::BAD_REQUEST, "Invalid browser name");
+    }
+    let updated = s
+        .authorization
+        .lock()
+        .unwrap()
+        .rename(&client.id, trimmed);
+    let Some(updated) = updated else {
+        return connection_required();
+    };
+    s.update_client_display_name(&updated.id, &updated.name);
+    response(json!({ "client": updated }))
 }
 
 fn connection_required() -> Response {
@@ -570,6 +859,7 @@ async fn logout(
     Extension(client): Extension<auth::Client>,
 ) -> Response {
     s.authorization.lock().unwrap().revoke(&client.id);
+    s.release_client_resources(&client.id);
     s.events.publish(json!({"kind":"authorization_changed"}));
     response(json!({"ok":true}))
 }
@@ -599,6 +889,7 @@ async fn asset(State(s): State<Arc<Service>>, r: Request) -> Response {
 fn router(s: Arc<Service>) -> Router {
     let api = operations::router()
         .merge(analysis::router())
+        .route("/client/name", post(rename_client))
         .route("/logout", post(logout))
         .layer(middleware::from_fn_with_state(s.clone(), authorized));
     Router::new()

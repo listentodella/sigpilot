@@ -16,6 +16,29 @@ export interface RemoteSettings {
 export interface RemoteClient {
   id: string;
   name: string;
+  online?: boolean;
+}
+export interface RemoteSessionController {
+  id: string;
+  name: string;
+}
+export interface RemoteControlRequest {
+  requester_id: string;
+  requester_name: string;
+  requested_at_ms: number;
+}
+export interface RemoteSessionControlSummary {
+  session_id: string;
+  controller_id: string | null;
+  controller_name: string | null;
+  pending_request: RemoteControlRequest | null;
+}
+export interface RemoteHardwareLock {
+  device_id: string;
+  job_id: string;
+  session_id: string;
+  client_id: string;
+  client_name: string;
 }
 export interface RemoteConnection {
   client: RemoteClient;
@@ -30,6 +53,7 @@ export interface RemoteStatus {
   settings: RemoteSettings;
   access_code: string | null;
   clients: RemoteClient[];
+  session_controls?: RemoteSessionControlSummary[];
 }
 export interface RemoteSetup {
   status: RemoteStatus;
@@ -43,6 +67,10 @@ export interface RemoteSession {
   bytes: number;
   finalized: boolean;
   owned: boolean;
+  remote_session?: boolean;
+  controlled_by_me?: boolean;
+  controller?: RemoteSessionController | null;
+  pending_control_request?: RemoteControlRequest | null;
 }
 export interface RemoteJob {
   id: string;
@@ -56,6 +84,26 @@ export interface RemoteJob {
 export interface RemoteSessions {
   sessions: RemoteSession[];
   captures: RemoteJob[];
+  clients?: RemoteClient[];
+  hardware_busy?: RemoteHardwareLock[];
+}
+
+export const REMOTE_DISPLAY_NAME_STORAGE_KEY = "sigpilot.remote.displayName";
+
+export function readSavedRemoteDisplayName(): string {
+  try {
+    return window.localStorage.getItem(REMOTE_DISPLAY_NAME_STORAGE_KEY)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveRemoteDisplayName(name: string): void {
+  try {
+    const trimmed = name.trim();
+    if (trimmed) window.localStorage.setItem(REMOTE_DISPLAY_NAME_STORAGE_KEY, trimmed);
+    else window.localStorage.removeItem(REMOTE_DISPLAY_NAME_STORAGE_KEY);
+  } catch {}
 }
 export class RemoteError extends Error {
   status: number;
@@ -130,3 +178,5 @@ export const configureRemote = (enabled: boolean, settings: RemoteSettings) =>
   invoke<RemoteStatus>("configure_remote", { enabled, settings });
 export const revokeRemoteClient = (clientId: string) =>
   invoke<void>("revoke_remote_client", { clientId });
+export const transferRemoteSessionControl = (sessionId: string, targetClientId: string | null) =>
+  invoke<RemoteStatus>("transfer_remote_session_control", { sessionId, targetClientId });
