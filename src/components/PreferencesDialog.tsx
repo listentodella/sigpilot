@@ -3,6 +3,7 @@ import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ThemeSettings } from "./ThemeSettings";
 import type { UiPreferences } from "../lib/preferences";
+import { isCompanionExportFormat } from "../lib/captureFormats";
 import { CustomThemeEditor, type ThemePreview } from "./CustomThemeEditor";
 import { createCustomTheme, customThemeDefinition, type ThemeChannelContext, type ThemeLibrary } from "../lib/customThemes";
 import { getUiTheme } from "../lib/themes";
@@ -116,6 +117,28 @@ export function PreferencesDialog({ onChange, onClose, preferences, themeLibrary
               label={t("renameTabToSavedCapture")}
               onChange={(checked) => update({ renameTabToSavedCapture: checked })}
             />
+            <div className="preferencesSelectRow">
+              <label className="preferencesSelectLabel" htmlFor="companion-export-format">
+                <span>{t("companionExportFormat")}</span>
+                <select
+                  id="companion-export-format"
+                  data-testid="companion-export-format-select"
+                  value={preferences.companionExportFormat}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (isCompanionExportFormat(value)) {
+                      update({ companionExportFormat: value });
+                    }
+                  }}
+                >
+                  <option value="none">{t("companionExportNone")}</option>
+                  <option value="sal">{t("companionExportSal")}</option>
+                  <option value="sr">{t("companionExportSr")}</option>
+                  <option value="vcd">{t("companionExportVcd")}</option>
+                </select>
+              </label>
+              <p className="preferencesFieldHint">{t("companionExportHint")}</p>
+            </div>
           </PreferenceSection>
         </div>
       </section>

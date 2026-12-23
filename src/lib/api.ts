@@ -1589,7 +1589,7 @@ export function saveCapture(
   const remote = currentRemoteRuntime();
   if (remote) {
     const ext = path.split(".").pop()?.toLowerCase();
-    const format = ext === "sigcap" || ext === "sal" ? ext : "pxl";
+    const format = ext === "pxl" || ext === "sal" ? ext : "sigcap";
     return remote.save(sessionId, path, format, saleaeSession);
   }
   if (isWebUsbRuntime() && webUsbDemoSessions.has(sessionId)) {
@@ -1629,6 +1629,17 @@ function saveWebUsbDemoCapture(sessionId: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export interface CaptureConvertResult {
+  input_path: string;
+  output_path: string;
+  output_format: string;
+  sample_rate_hz: number;
+  sample_count: number;
+  channel_count: number;
+  total_transitions: number;
+  output_bytes: number;
+}
+
 export function exportCapture(
   sessionId: string,
   path: string,
@@ -1638,6 +1649,26 @@ export function exportCapture(
   if (remote) return remote.save(sessionId, path, format.toLowerCase());
   if (!isTauriRuntime()) return Promise.resolve();
   return callBackend("export_capture", { sessionId, path, format });
+}
+
+export function convertCaptureFile(
+  inputPath: string,
+  outputPath: string,
+): Promise<CaptureConvertResult> {
+  if (!isTauriRuntime()) {
+    const ext = outputPath.split(".").pop()?.toLowerCase() || "sal";
+    return Promise.resolve({
+      input_path: inputPath,
+      output_path: outputPath,
+      output_format: ext,
+      sample_rate_hz: 50_000_000,
+      sample_count: 2_500_000,
+      channel_count: 4,
+      total_transitions: 18_420,
+      output_bytes: 146_920,
+    });
+  }
+  return callBackend("convert_capture_file", { inputPath, outputPath });
 }
 
 export function writeTextFile(path: string, contents: string): Promise<void> {

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
+  ArrowRightLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -100,6 +101,16 @@ import { reconcileHlaAnalyzers } from "./lib/analyzers";
 import { cancelHlaDecodes } from "./lib/api";
 import { DeviceStartScreen } from "./components/DeviceStartScreen";
 import { CaptureSaveDialog } from "./components/CaptureSaveDialog";
+import { CaptureConvertDialog } from "./components/CaptureConvertDialog";
+import {
+  captureExtensionFromPath,
+  companionPathFor,
+  defaultSavePathFor,
+  fileNameFromPath,
+  normalizeSaveOutputPath,
+  OPEN_CAPTURE_EXTENSIONS,
+  type CompatibleExportFormat,
+} from "./lib/captureFormats";
 import { ExtensionsPanel } from "./components/ExtensionsPanel";
 import { LogicToolbar } from "./components/LogicToolbar";
 import { DigitalChannelLabel, SaleaeSidebarIcon, WorkbenchRailButton, WorkbenchWindowBar } from "./components/WorkbenchChrome";
@@ -419,6 +430,7 @@ function nextWaveformAnnotationId() {
 export interface UiSession {
   id: string;
   name: string;
+  sourcePath?: string | null;
   readOnly: boolean;
   selectedDevice: string;
   settings: CaptureSettings;
@@ -571,7 +583,14 @@ interface PendingChannelTrim {
   sessionId: string;
 }
 
+interface ScreenshotNotificationAction {
+  label: string;
+  onClick: () => void;
+  primary?: boolean;
+}
+
 interface ScreenshotNotification {
+  actions?: ScreenshotNotificationAction[];
   body: string;
   heading: string;
   id: number;
@@ -1637,6 +1656,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   const [themePreview, setThemePreview] = useState<ThemePreview | null>(null);
   const [preferences, setPreferences] = useState(loadUiPreferences);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [convertDialogOpen, setConvertDialogOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [saveSessionId, setSaveSessionId] = useState<string | null>(null);
   const [themeRevision, setThemeRevision] = useState(0);
   const [analyzerInEdit, setAnalyzerInEdit] = useState<AnalyzerEditState | null>(null);
@@ -1706,13 +1728,34 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
 
   useEffect(() => {
     if (!screenshotNotification) return;
+    const durationMs = screenshotNotification.actions?.length
+      ? Math.max(SCREENSHOT_NOTIFICATION_VISIBLE_MS, 8500)
+      : SCREENSHOT_NOTIFICATION_VISIBLE_MS;
     const timeout = window.setTimeout(() => {
       setScreenshotNotification((current) =>
         current?.id === screenshotNotification.id ? null : current,
       );
-    }, SCREENSHOT_NOTIFICATION_VISIBLE_MS);
+    }, durationMs);
     return () => window.clearTimeout(timeout);
   }, [screenshotNotification]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setExportMenuOpen(false);
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [exportMenuOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4739,6 +4782,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     updateSession(target.id, (session) => ({
       ...session,
       name: captureNameFromSavedPath(sourcePath ?? "") || saleaeSession?.name.trim() || session.name,
+      sourcePath: sourcePath ?? session.sourcePath ?? null,
       readOnly: true,
       notes: saleaeSession?.notes ?? session.notes,
       selectedDevice: summary.metadata.source_device || session.selectedDevice,
@@ -4816,20 +4860,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     }
   }
 
-  async function handleOpen() {
-    if (remote) {
-      await importBrowserCapture();
-      return;
-    }
+  async function openCaptureFromPath(path: string) {
     let target: UiSession | null = null;
-    let sourcePath: string | null = null;
     try {
-      const path = await openDialog({
-        multiple: false,
-        filters: [{ name: "Logic Capture", extensions: ["sigcap", "sal", "pxl", "pxcap"] }],
-      });
-      if (typeof path !== "string") return;
-      sourcePath = path;
       target =
         activeSession && !activeSession.summary
           ? activeSession
@@ -4843,7 +4876,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             ? activeSession
             : createSession(selectedDevice, activeSession ?? undefined);
         const opened = await openCapture(target.id, "preview");
-        await loadCaptureIntoSession(opened, target, sourcePath ?? undefined);
+        await loadCaptureIntoSession(opened, target, path);
         updateSession(target.id, (session) => ({ ...session, message: statusT("previewCaptureLoaded") }));
       } catch {
         if (activeSession) {
@@ -4852,6 +4885,48 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           setStartupMessage(String(error));
         }
       }
+    }
+  }
+
+  async function handleOpen() {
+    if (remote) {
+      await importBrowserCapture();
+      return;
+    }
+    try {
+      const path = await openDialog({
+        multiple: false,
+        filters: [{ name: "Logic Capture", extensions: [...OPEN_CAPTURE_EXTENSIONS] }],
+      });
+      if (typeof path !== "string") return;
+      await openCaptureFromPath(path);
+    } catch (error) {
+      if (activeSession) {
+        updateSession(activeSession.id, (session) => ({ ...session, message: String(error) }));
+      } else {
+        setStartupMessage(String(error));
+      }
+    }
+  }
+
+  function sessionMetadataPayload(session: UiSession) {
+    return {
+      name: session.name,
+      notes: session.notes,
+      analyzers: session.analyzers.map((analyzer) => saleaeAnalyzerMetadata(analyzer, session.analyzers)),
+      user_annotations: session.waveformAnnotations,
+    };
+  }
+
+  async function writeCaptureByExtension(
+    session: UiSession,
+    outputPath: string,
+    extension: "sigcap" | "sal" | "sr" | "vcd" | "pxl",
+  ) {
+    if (extension === "sr" || extension === "vcd") {
+      await exportCapture(session.id, outputPath, extension === "sr" ? "Sr" : "Vcd");
+    } else {
+      await saveCapture(session.id, outputPath, sessionMetadataPayload(session));
     }
   }
 
@@ -4867,15 +4942,15 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         updateSession(activeSession.id, (session) => ({ ...session, message: statusT("captureSaved") }));
         return;
       }
-      const defaultPath = `${activeSession.name || "capture"}.pxl`;
+      const defaultPath = defaultSavePathFor(activeSession.name, "sigcap");
       const path = await saveDialog({
         defaultPath,
         filters: [
-          { name: "SigPilot Project", extensions: ["pxl"] },
           { name: "SigPilot Capture", extensions: ["sigcap"] },
-          { name: "Saleae Capture", extensions: ["sal"] },
-          { name: "Sigrok Session", extensions: ["sr"] },
-          { name: "Value Change Dump", extensions: ["vcd"] },
+          { name: "Saleae Logic 2", extensions: ["sal"] },
+          { name: "PulseView / sigrok", extensions: ["sr"] },
+          { name: "GTKWave / VCD", extensions: ["vcd"] },
+          { name: "SigPilot Legacy Project", extensions: ["pxl"] },
         ],
       });
       if (path) await saveSessionToPath(activeSession, path);
@@ -4884,36 +4959,112 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     }
   }
 
+  async function handleExportCompatibleFormat(format: CompatibleExportFormat) {
+    setExportMenuOpen(false);
+    if (!activeSession?.summary || activeSession.busy) return;
+    if (remote) {
+      if (remoteOnline) setSaveSessionId(activeSession.id);
+      return;
+    }
+    const filterMeta: Record<CompatibleExportFormat, { name: string; statusKey: string }> = {
+      sal: { name: "Saleae Logic 2", statusKey: "salExported" },
+      sr: { name: "PulseView / sigrok", statusKey: "sigrokExported" },
+      vcd: { name: "GTKWave / VCD", statusKey: "vcdExported" },
+    };
+    try {
+      const path = await saveDialog({
+        defaultPath: defaultSavePathFor(activeSession.name, format),
+        filters: [{ name: filterMeta[format].name, extensions: [format] }],
+      });
+      if (!path) return;
+      const { outputPath } = normalizeSaveOutputPath(path, format);
+      await writeCaptureByExtension(activeSession, outputPath, format);
+      const message = statusT(filterMeta[format].statusKey);
+      updateSession(activeSession.id, (session) => ({ ...session, message }));
+      showToast(message, outputPath, "success");
+    } catch (error) {
+      const errText = String(error);
+      updateSession(activeSession.id, (session) => ({ ...session, message: errText }));
+      showToast(statusT("exportFailed"), errText, "error");
+    }
+  }
+
   async function saveSessionToPath(session: UiSession, path: string) {
     try {
-      const requestedExtension = path.split(".").pop()?.toLowerCase();
-      const extension = ["pxl", "sigcap", "sal", "sr", "vcd"].includes(requestedExtension ?? "")
-        ? requestedExtension
-        : "pxl";
-      const outputPath = requestedExtension === extension ? path : `${path}.pxl`;
-      if (extension === "sr" || extension === "vcd") {
-        await exportCapture(session.id, outputPath, extension === "sr" ? "Sr" : "Vcd");
-      } else {
-        await saveCapture(session.id, outputPath, {
-          name: session.name,
-          notes: session.notes,
-          analyzers: session.analyzers.map((analyzer) => saleaeAnalyzerMetadata(analyzer, session.analyzers)),
-          user_annotations: session.waveformAnnotations,
-        });
-      }
+      const { extension, outputPath } = normalizeSaveOutputPath(path, "sigcap");
+      await writeCaptureByExtension(session, outputPath, extension);
       const savedName =
         extension !== "sr" && extension !== "vcd" && preferences.renameTabToSavedCapture && !editDisabledReason
           ? captureNameFromSavedPath(outputPath)
           : null;
-      updateSession(session.id, (session) => ({
-        ...session,
-        name: savedName || session.name,
-        message:
-          extension === "sr"
-            ? statusT("sigrokExported")
-            : extension === "vcd"
-              ? statusT("vcdExported")
-              : statusT("captureSaved"),
+      const statusMessage =
+        extension === "sr"
+          ? statusT("sigrokExported")
+          : extension === "vcd"
+            ? statusT("vcdExported")
+            : extension === "sal"
+              ? statusT("salExported")
+              : statusT("captureSaved");
+
+      // Optional persistent companion fork on `.sigcap` save (desktop only).
+      let finalMessage = statusMessage;
+      if (!remote && extension === "sigcap") {
+        const companionFormat = preferences.companionExportFormat;
+        const primaryName = fileNameFromPath(outputPath);
+        if (companionFormat !== "none") {
+          const siblingPath = companionPathFor(outputPath, companionFormat);
+          const siblingName = fileNameFromPath(siblingPath);
+          try {
+            await writeCaptureByExtension(session, siblingPath, companionFormat);
+            finalMessage = statusT("captureSavedWithCompanion", {
+              name: primaryName,
+              companion: siblingName,
+            });
+            showToast(finalMessage, `${outputPath}\n${siblingPath}`, "success");
+          } catch (companionError) {
+            finalMessage = statusT("companionExportFailed", { error: String(companionError) });
+            showToast(statusT("captureSavedHeading", { name: primaryName }), finalMessage, "error");
+          }
+        } else {
+          const openedExt = captureExtensionFromPath(session.sourcePath);
+          const openedFromExternal = Boolean(openedExt && openedExt !== "sigcap" && openedExt !== "pxl");
+          const siblingSalPath = companionPathFor(outputPath, "sal");
+          showScreenshotNotification({
+            heading: statusT("captureSavedHeading", { name: primaryName }),
+            body: openedFromExternal ? statusT("externalSavePreservesMetaHint") : outputPath,
+            type: "success",
+            actions: [
+              {
+                label: t("forkSalCopyAction"),
+                primary: true,
+                onClick: () => {
+                  void writeCaptureByExtension(session, siblingSalPath, "sal")
+                    .then(() => {
+                      updateSession(session.id, (current) => ({ ...current, message: statusT("salExported") }));
+                      showToast(statusT("salCopySavedHeading"), siblingSalPath, "success");
+                    })
+                    .catch((forkError) => {
+                      showToast(statusT("exportFailed"), String(forkError), "error");
+                    });
+                },
+              },
+              {
+                label: t("exportOtherFormatAction"),
+                onClick: () => {
+                  setScreenshotNotification(null);
+                  setExportMenuOpen(true);
+                },
+              },
+            ],
+          });
+        }
+      }
+
+      updateSession(session.id, (current) => ({
+        ...current,
+        name: savedName || current.name,
+        sourcePath: extension === "sigcap" || extension === "pxl" ? outputPath : current.sourcePath,
+        message: finalMessage,
       }));
     } catch (error) {
       updateSession(session.id, (session) => ({ ...session, message: String(error) }));
@@ -6269,6 +6420,98 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             <Save size={14} />
             {t("save")}
           </button>
+          {!isWebUsbRuntime() && !remote && (
+            <div className="windowBarMenuAnchor" ref={exportMenuRef}>
+              <button
+                className={`tool-button text-tool ${exportMenuOpen ? "active" : ""}`}
+                title={t("exportMenuTitle")}
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
+                data-testid="export-menu-trigger"
+                onClick={() => setExportMenuOpen((open) => !open)}
+                type="button"
+              >
+                <FileDown size={14} />
+                {t("export")}
+                <ChevronDown size={12} />
+              </button>
+              {exportMenuOpen && (
+                <div className="windowBarDropdownMenu" role="menu" data-testid="export-menu-popover">
+                  <div className="windowBarMenuSectionLabel">{t("exportSectionCurrent")}</div>
+                  <button
+                    className="windowBarMenuItem"
+                    role="menuitem"
+                    type="button"
+                    data-testid="export-format-sal"
+                    disabled={!activeSession?.summary || activeSession.busy}
+                    onClick={() => void handleExportCompatibleFormat("sal")}
+                  >
+                    <span>{t("exportAsSal")}</span>
+                    <code>.sal</code>
+                  </button>
+                  <button
+                    className="windowBarMenuItem"
+                    role="menuitem"
+                    type="button"
+                    data-testid="export-format-sr"
+                    disabled={!activeSession?.summary || activeSession.busy}
+                    onClick={() => void handleExportCompatibleFormat("sr")}
+                  >
+                    <span>{t("exportAsSr")}</span>
+                    <code>.sr</code>
+                  </button>
+                  <button
+                    className="windowBarMenuItem"
+                    role="menuitem"
+                    type="button"
+                    data-testid="export-format-vcd"
+                    disabled={!activeSession?.summary || activeSession.busy}
+                    onClick={() => void handleExportCompatibleFormat("vcd")}
+                  >
+                    <span>{t("exportAsVcd")}</span>
+                    <code>.vcd</code>
+                  </button>
+                  <div className="windowBarMenuDivider" role="separator" />
+                  <div className="windowBarMenuSectionLabel">{t("exportSectionTools")}</div>
+                  <button
+                    className="windowBarMenuItem"
+                    role="menuitem"
+                    type="button"
+                    data-testid="open-format-converter"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      setConvertDialogOpen(true);
+                    }}
+                  >
+                    <span className="windowBarMenuItemLead">
+                      <ArrowRightLeft size={13} />
+                      {t("openFormatConverter")}
+                    </span>
+                  </button>
+                  <button
+                    className="windowBarMenuItem subtle"
+                    role="menuitem"
+                    type="button"
+                    data-testid="open-companion-preferences"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      setPreferencesOpen(true);
+                    }}
+                  >
+                    <span className="windowBarMenuItemLead">
+                      <Settings2 size={13} />
+                      {t("companionSettingLabel", {
+                        mode:
+                          preferences.companionExportFormat === "none"
+                            ? t("companionModeOff")
+                            : `.${preferences.companionExportFormat}`,
+                      })}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </WorkbenchWindowBar>
 
         <section className={`mainArea ${activeSession ? "" : "emptySession"}`}>
@@ -6772,6 +7015,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         )}
         {screenshotNotification && (
           <ScreenshotToast
+            actions={screenshotNotification.actions}
             body={screenshotNotification.body}
             heading={screenshotNotification.heading}
             onClose={() => setScreenshotNotification(null)}
@@ -6802,6 +7046,15 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           setSaveSessionId(null);
           if (remoteOnline && saveSession.summary && !saveSession.busy) void saveSessionToPath(saveSession, filename);
         }} />}
+        {convertDialogOpen && (
+          <CaptureConvertDialog
+            initialInputPath={activeSession?.sourcePath ?? null}
+            onClose={() => setConvertDialogOpen(false)}
+            onOpenConverted={(convertedPath) => {
+              void openCaptureFromPath(convertedPath);
+            }}
+          />
+        )}
         {preferencesOpen && (
           <PreferencesDialog
             onChange={setPreferences}
@@ -7137,11 +7390,13 @@ function ChannelTrimOverlay({
 }
 
 function ScreenshotToast({
+  actions,
   body,
   heading,
   onClose,
   type,
 }: {
+  actions?: ScreenshotNotificationAction[];
   body: string;
   heading: string;
   onClose: () => void;
@@ -7149,13 +7404,27 @@ function ScreenshotToast({
 }) {
   const { t } = useTranslation();
   return createPortal(
-    <section className={`screenshotToast ${type}`} role="status" aria-live="polite">
+    <section className={`screenshotToast ${type}`} role="status" aria-live="polite" data-testid="app-toast">
       <div className="screenshotToastIcon" aria-hidden="true">
         {type === "success" ? <Check size={14} /> : <X size={14} />}
       </div>
       <div className="screenshotToastCopy">
         <h2>{heading}</h2>
         <p>{body}</p>
+        {actions && actions.length > 0 && (
+          <div className="screenshotToastActions">
+            {actions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                className={`screenshotToastActionButton ${action.primary ? "primary" : ""}`}
+                onClick={action.onClick}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <button aria-label={t("dismissScreenshotNotification")} onClick={onClose} type="button">
         <X size={14} />

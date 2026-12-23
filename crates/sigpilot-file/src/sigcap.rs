@@ -14,10 +14,10 @@ use sigpilot_core::{
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{
-    export_channels, open_pxcap, open_pxl, open_sal, read_archive_entry,
-    render_sr_metadata_for_channels, validate_archive_budget, validate_compressed_budget,
-    validate_project_file_name, validate_sparse_project_capture, vcd_identifier, FileError,
-    PxlogicProjectCapture, Result, SaleaeSessionMetadata,
+    export_channels, open_pxcap, open_pxl, open_sal, open_sr, open_vcd, read_archive_entry,
+    render_sr_metadata_for_channels, sr_vcd_import::looks_like_vcd, validate_archive_budget,
+    validate_compressed_budget, validate_project_file_name, validate_sparse_project_capture,
+    vcd_identifier, FileError, PxlogicProjectCapture, Result, SaleaeSessionMetadata,
 };
 
 pub const SIGCAP_FORMAT_V1: &str = "sigpilot.capture.v1";
@@ -289,7 +289,7 @@ fn read_u64_transitions_entry(zip: &mut ZipArchive<File>, name: &str) -> Result<
         .collect())
 }
 
-/// Auto-detect and open `.sigcap`, `.pxl`, `.pxcap`, or `.sal` into a unified `SigcapFile`.
+/// Auto-detect and open `.sigcap`, `.sal`, `.sr`, `.vcd`, `.pxl`, or `.pxcap` into a unified `SigcapFile`.
 pub fn open_any_capture(path: impl AsRef<Path>) -> Result<SigcapFile> {
     let path = path.as_ref();
     let ext = path
@@ -300,12 +300,17 @@ pub fn open_any_capture(path: impl AsRef<Path>) -> Result<SigcapFile> {
     match ext.as_deref() {
         Some("sigcap") => return open_sigcap(path),
         Some("sal") => return open_sal(path),
+        Some("sr") => return open_sr(path),
+        Some("vcd") => return open_vcd(path),
         Some("pxl") => return open_pxl_as_sigcap(path),
         Some("pxcap") => return open_pxcap_as_sigcap(path),
         _ => {}
     }
 
-    // Fallback: inspect ZIP entries to identify the format regardless of filename extension.
+    // Fallback: inspect ZIP entries (or plain-text VCD header) regardless of filename extension.
+    if looks_like_vcd(path) {
+        return open_vcd(path);
+    }
     let file = File::open(path)?;
     let mut zip = ZipArchive::new(file)?;
     let has_manifest = zip.by_name("manifest.json").is_ok();
@@ -323,6 +328,10 @@ pub fn open_any_capture(path: impl AsRef<Path>) -> Result<SigcapFile> {
     if zip.by_name("meta.json").is_ok() {
         drop(zip);
         return open_sal(path);
+    }
+    if zip.by_name("metadata").is_ok() {
+        drop(zip);
+        return open_sr(path);
     }
     Err(FileError::InvalidCapture)
 }

@@ -48,7 +48,7 @@ sigpilot decode /tmp/capture.sigcap --protocol uart --rx 0 --baud 115200 --json
 ```
 - Output is compact by default (`total_frames`, `by_type`, `error_count`, `burst_stats`, `top_patterns`, and the first `limit` frames) to stay context-friendly.
 - For deep numeric analysis (ODR jitter, dropped packets, sensor math), export all frames with `--out-frames /tmp/frames.jsonl` and process with Python or `jq`.
-- `decode`, `info`, `measure`, and `edges` accept `.sigcap`, `.sal`, `.pxl`, and `.pxcap` directly.
+- `decode`, `info`, `measure`, and `edges` accept `.sigcap`, `.sal`, `.sr`, `.vcd`, `.pxl`, and `.pxcap` directly.
 
 ### 4. Exact Timing, Frequency & Edge Queries
 ```sh

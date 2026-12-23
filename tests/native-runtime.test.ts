@@ -12,7 +12,7 @@ function temporary(run: (root: string) => void) {
 }
 function payload(root: string) {
   for (const path of ["saleae-analyzer-sidecar/runtime", "sigrok-analyzer-sidecar/decoders/c_decoders",
-    "sigrok-analyzer-sidecar/decoders/python_decoders", "python-runtime/bin", "python-runtime/lib/python3.14/encodings", "hla-analyzer-sidecar/saleae"]) {
+    "sigrok-analyzer-sidecar/decoders/python_decoders", "python-runtime/bin", "python-runtime/lib/python3.14/encodings", "hla-analyzer-sidecar/saleae", "hla-analyzer-sidecar/sigpilot"]) {
     mkdirSync(join(root, path), { recursive: true });
     writeFileSync(join(root, path, "fixture.txt"), "runtime fixture");
   }
@@ -26,7 +26,8 @@ function payload(root: string) {
   writeFileSync(join(root, "python-runtime/lib/libpython3.14.so"), "shared python library");
   writeFileSync(join(root, "python-runtime/lib/python3.14/encodings/__init__.py"), "# encodings");
   for (const path of ["hla-analyzer-sidecar/main.py", "hla-analyzer-sidecar/saleae/analyzers.py",
-    "hla-analyzer-sidecar/saleae/data.py", "hla-analyzer-sidecar/saleae/__init__.py"]) writeFileSync(join(root, path), "# original host");
+    "hla-analyzer-sidecar/saleae/data.py", "hla-analyzer-sidecar/saleae/__init__.py",
+    "hla-analyzer-sidecar/sigpilot/analyzers.py", "hla-analyzer-sidecar/sigpilot/data.py", "hla-analyzer-sidecar/sigpilot/__init__.py"]) writeFileSync(join(root, path), "# original host");
 }
 
 test("runtime manifests validate contents, source identity and platform", () => temporary((root) => {

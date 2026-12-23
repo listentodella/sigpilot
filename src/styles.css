@@ -10148,3 +10148,348 @@ body.timing-marker-col-resize * {
   font-size: 11px;
   color: var(--on-background-20);
 }
+
+/* ── Window bar Export / Convert dropdown ───────────────────────────────── */
+
+.windowBarMenuAnchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.windowBarDropdownMenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 248px;
+  z-index: 260;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--border-20);
+  border-radius: 6px;
+  background: var(--background-30);
+  box-shadow: var(--box-shadow);
+  gap: 2px;
+}
+
+.windowBarMenuSectionLabel {
+  padding: 5px 8px 3px;
+  color: var(--on-background-30);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.windowBarMenuItem {
+  width: 100%;
+  height: 30px;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: transparent;
+  color: var(--on-background-10);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.windowBarMenuItem:hover:not(:disabled) {
+  background: var(--hover-background);
+  color: var(--on-background-0);
+}
+
+.windowBarMenuItem:disabled {
+  color: var(--on-background-40);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.windowBarMenuItem.subtle {
+  color: var(--on-background-20);
+}
+
+.windowBarMenuItem code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--on-background-30);
+}
+
+.windowBarMenuItemLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.windowBarMenuDivider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border-20);
+}
+
+/* ── Actionable Toast Buttons ───────────────────────────────────────────── */
+
+.screenshotToastActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.screenshotToastActionButton {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border-20);
+  border-radius: 4px;
+  background: var(--background-20);
+  color: var(--on-background-10);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.screenshotToastActionButton:hover {
+  background: var(--hover-background);
+  color: var(--on-background-0);
+}
+
+.screenshotToastActionButton.primary {
+  border-color: var(--selected-highlight);
+  background: color-mix(in srgb, var(--selected-highlight) 18%, var(--background-20));
+  color: var(--on-background-0);
+}
+
+.screenshotToastActionButton.primary:hover {
+  background: var(--selected-highlight);
+  color: var(--on-primary);
+}
+
+/* ── Preferences Companion Export Select ────────────────────────────────── */
+
+.preferencesSelectRow {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preferencesSelectLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--on-background-10);
+  font-size: 13px;
+}
+
+.preferencesSelectLabel select {
+  min-width: 210px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-20);
+  border-radius: 4px;
+  background: var(--background-20);
+  color: var(--on-background-0);
+  font-size: 12px;
+}
+
+.preferencesFieldHint {
+  margin: 0;
+  color: var(--on-background-30);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* ── Standalone Capture Format Converter Dialog ─────────────────────────── */
+
+.captureConvertDialog {
+  width: min(580px, calc(100vw - 32px));
+}
+
+.captureConvertHeaderTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--on-background-0);
+}
+
+.captureConvertBody {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px 22px 22px;
+}
+
+.captureConvertIntro {
+  margin: 0;
+  color: var(--on-background-20);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.captureConvertField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.captureConvertField > label,
+.captureConvertFieldLabel {
+  color: var(--on-background-10);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.captureConvertPathRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.captureConvertPathRow input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-20);
+  border-radius: 4px;
+  background: var(--background-10);
+  color: var(--on-background-0);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.captureConvertPathRow button {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.captureConvertFormatGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.captureConvertFormatCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-20);
+  border-radius: 6px;
+  background: var(--background-20);
+  color: var(--on-background-10);
+  text-align: left;
+  cursor: pointer;
+}
+
+.captureConvertFormatCard:hover {
+  border-color: var(--on-background-30);
+  background: var(--hover-background);
+}
+
+.captureConvertFormatCard.active {
+  border-color: var(--selected-highlight);
+  background: color-mix(in srgb, var(--selected-highlight) 14%, var(--background-20));
+  color: var(--on-background-0);
+}
+
+.captureConvertFormatName {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.captureConvertFormatName code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--background-10);
+  color: var(--on-background-20);
+}
+
+.captureConvertFormatCard.active .captureConvertFormatName code {
+  color: var(--on-background-0);
+}
+
+.captureConvertFormatDesc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--on-background-30);
+}
+
+.captureConvertFeedback {
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.captureConvertFeedback.error {
+  border: 1px solid color-mix(in srgb, var(--red) 60%, transparent);
+  background: color-mix(in srgb, var(--red) 12%, var(--background-20));
+  color: var(--on-background-0);
+}
+
+.captureConvertFeedback.success {
+  border: 1px solid color-mix(in srgb, var(--positive) 60%, transparent);
+  background: color-mix(in srgb, var(--positive) 12%, var(--background-20));
+  color: var(--on-background-0);
+}
+
+.captureConvertFeedbackHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--positive);
+}
+
+.captureConvertFeedbackPath {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--on-background-10);
+  word-break: break-all;
+}
+
+.captureConvertFeedbackMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--on-background-20);
+}
+
+.captureConvertActions {
+  margin-top: 2px;
+}
+
+.captureConvertPrimaryButton {
+  border-color: var(--selected-highlight);
+  background: var(--selected-highlight);
+  color: var(--on-primary);
+}
+
+.captureConvertPrimaryButton:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.captureConvertPrimaryButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

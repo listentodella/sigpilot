@@ -1237,11 +1237,13 @@ fn open_capture(
         });
     }
 
-    if matches!(extension.as_deref(), Some("sigcap" | "sal")) {
-        let loaded = if extension.as_deref() == Some("sigcap") {
-            sigpilot_file::open_sigcap(source_path).map_err(to_string)?
-        } else {
-            sigpilot_file::open_sal(source_path).map_err(to_string)?
+    if matches!(extension.as_deref(), Some("sigcap" | "sal" | "sr" | "vcd")) {
+        let loaded = match extension.as_deref() {
+            Some("sigcap") => sigpilot_file::open_sigcap(source_path).map_err(to_string)?,
+            Some("sal") => sigpilot_file::open_sal(source_path).map_err(to_string)?,
+            Some("sr") => sigpilot_file::open_sr(source_path).map_err(to_string)?,
+            Some("vcd") => sigpilot_file::open_vcd(source_path).map_err(to_string)?,
+            _ => unreachable!(),
         };
         let summary = sparse_capture_summary(&loaded.capture);
         state
@@ -1323,6 +1325,70 @@ fn save_capture(
             sigpilot_file::save_pxcap(path, &capture).map_err(to_string)
         }
     }
+}
+
+#[derive(Serialize)]
+struct CaptureConvertResult {
+    input_path: String,
+    output_path: String,
+    output_format: String,
+    sample_rate_hz: u64,
+    sample_count: u64,
+    channel_count: usize,
+    total_transitions: usize,
+    output_bytes: u64,
+}
+
+#[tauri::command]
+fn convert_capture_file(
+    input_path: String,
+    output_path: String,
+) -> CommandResult<CaptureConvertResult> {
+    let input = PathBuf::from(&input_path);
+    let output = PathBuf::from(&output_path);
+    let output_format = output
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .ok_or_else(|| "Output path must end with .sigcap, .sal, .sr, or .vcd".to_string())?;
+    if !matches!(output_format.as_str(), "sigcap" | "sal" | "sr" | "vcd") {
+        return Err(format!(
+            "Unsupported target format '.{output_format}'; expected .sigcap, .sal, .sr, or .vcd"
+        ));
+    }
+
+    let loaded = sigpilot_file::open_any_capture(&input).map_err(to_string)?;
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(to_string)?;
+    }
+
+    match output_format.as_str() {
+        "sigcap" => sigpilot_file::save_sigcap(&output, &loaded.capture, &loaded.session)
+            .map_err(to_string)?,
+        "sal" => sigpilot_file::export_sal(&output, &loaded.capture, &loaded.session)
+            .map_err(to_string)?,
+        "sr" => sigpilot_file::export_sr_sparse(&output, &loaded.capture).map_err(to_string)?,
+        "vcd" => sigpilot_file::export_vcd_sparse(&output, &loaded.capture).map_err(to_string)?,
+        _ => unreachable!(),
+    }
+
+    let output_bytes = std::fs::metadata(&output).map_err(to_string)?.len();
+    let total_transitions = loaded
+        .capture
+        .channels
+        .iter()
+        .map(|channel| channel.transitions.len())
+        .sum();
+    Ok(CaptureConvertResult {
+        input_path,
+        output_path,
+        output_format,
+        sample_rate_hz: loaded.capture.metadata.sample_rate_hz,
+        sample_count: loaded.capture.metadata.sample_count,
+        channel_count: loaded.capture.metadata.enabled_channels.len(),
+        total_transitions,
+        output_bytes,
+    })
 }
 
 #[tauri::command]
@@ -2784,6 +2850,7 @@ fn main() {
             open_capture,
             save_capture,
             export_capture,
+            convert_capture_file,
             trim_capture,
             capture_screenshot_png,
             next_screenshot_path,

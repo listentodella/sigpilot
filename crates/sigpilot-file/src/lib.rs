@@ -19,12 +19,14 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 mod saleae_sal;
 mod sigcap;
+mod sr_vcd_import;
 
 pub use saleae_sal::{export_sal, open_sal, open_sal_bounded};
 pub use sigcap::{
     capture_to_sparse, export_sr_sparse, export_vcd_sparse, open_any_capture, open_sigcap,
     open_sigcap_bounded, save_sigcap, save_sigcap_from_packed, SigcapFile, SIGCAP_FORMAT_V1,
 };
+pub use sr_vcd_import::{open_sr, open_sr_bounded, open_vcd, open_vcd_bounded};
 
 pub type Result<T> = std::result::Result<T, FileError>;
 

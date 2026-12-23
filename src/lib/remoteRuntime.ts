@@ -56,7 +56,7 @@ export function pickBrowserCapture(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".sigcap,.sal,.pxl,.pxcap";
+    input.accept = ".sigcap,.sal,.sr,.vcd,.pxl,.pxcap";
     input.hidden = true;
     const finish = () => {
       input.remove();
@@ -299,8 +299,15 @@ export class RemoteRuntime {
 
   async import(file: File): Promise<OpenCaptureResult & { session_id: string }> {
     const format = file.name.split(".").pop()?.toLowerCase();
-    if (format !== "sigcap" && format !== "sal" && format !== "pxl" && format !== "pxcap") {
-      throw new Error("Select a SIGCAP, SAL, PXL, or PXCAP capture");
+    if (
+      format !== "sigcap" &&
+      format !== "sal" &&
+      format !== "sr" &&
+      format !== "vcd" &&
+      format !== "pxl" &&
+      format !== "pxcap"
+    ) {
+      throw new Error("Select a SIGCAP, SAL, SR, VCD, PXL, or PXCAP capture");
     }
     if (file.size > 32 * 1024 * 1024) throw new Error("Capture upload exceeds 32 MiB");
     const id = remoteId();

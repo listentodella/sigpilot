@@ -6,6 +6,10 @@ import {
   type LogLevel,
 } from "./logger.ts";
 import { migrateLegacyKey } from "./legacyStorage.ts";
+import {
+  isCompanionExportFormat,
+  type CompanionExportFormat,
+} from "./captureFormats.ts";
 
 export const SUPPORTED_LOCALES = ["en", "zh-CN"] as const;
 export type AppLocale = (typeof SUPPORTED_LOCALES)[number];
@@ -40,6 +44,8 @@ export interface UiPreferences {
   matchChannelColors: boolean;
   panToTrigger: boolean;
   renameTabToSavedCapture: boolean;
+  /** Optional compatible format exported alongside every `.sigcap` save. */
+  companionExportFormat: CompanionExportFormat;
   showGridLines: boolean;
   /** The advanced panel ships visible; this is its escape hatch. */
   showAdvancedPanel: boolean;
@@ -68,6 +74,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   matchChannelColors: true,
   panToTrigger: true,
   renameTabToSavedCapture: false,
+  companionExportFormat: "none",
   showGridLines: true,
   showAdvancedPanel: true,
 };
@@ -98,6 +105,9 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
       typeof candidate.renameTabToSavedCapture === "boolean"
         ? candidate.renameTabToSavedCapture
         : DEFAULT_UI_PREFERENCES.renameTabToSavedCapture,
+    companionExportFormat: isCompanionExportFormat(candidate.companionExportFormat)
+      ? candidate.companionExportFormat
+      : DEFAULT_UI_PREFERENCES.companionExportFormat,
     showGridLines:
       typeof candidate.showGridLines === "boolean"
         ? candidate.showGridLines

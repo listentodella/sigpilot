@@ -929,6 +929,14 @@ async fn import_capture(s: Arc<Service>, client: Client, format: String, body: B
                 let loaded = sigpilot_file::open_sal_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
                 (sigpilot_file::PxlogicProjectCapture::Sparse(loaded.capture), Some(loaded.session))
             }
+            "sr" => {
+                let loaded = sigpilot_file::open_sr_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
+                (sigpilot_file::PxlogicProjectCapture::Sparse(loaded.capture), Some(loaded.session))
+            }
+            "vcd" => {
+                let loaded = sigpilot_file::open_vcd_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
+                (sigpilot_file::PxlogicProjectCapture::Sparse(loaded.capture), Some(loaded.session))
+            }
             "pxcap" => {
                 let packed = sigpilot_file::open_pxcap_bounded(&path.0, 32 * 1024 * 1024).map_err(|e| e.to_string())?;
                 (sigpilot_file::PxlogicProjectCapture::Packed(packed), None)
