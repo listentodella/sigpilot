@@ -74,4 +74,19 @@ systemd-run --user --scope -p CPUQuota=100% -p MemoryMax=2G -p MemorySwapMax=0 \
   node tools/remote-workbench-verify/run.mjs --local
 ```
 
-检查使用实际 Rust 工作台服务、Demo 数据和 Chromium 的 Canvas2D 路径。覆盖访问码保护以及公开分享的免登录只读、编辑和采集权限、独占和交接，还覆盖共享名称/笔记/通道标签、统一界面与配色、时间尺及标记、数字范围测量、波形标注和撤销、分析仪搜索及 CSV/TXT 下载、界面采集、PXL 拖放和 PXL/SR/VCD 下载。发现 Saleae 运行时则额外验证 CAN；设置 `SIGPILOT_REMOTE_REQUIRE_NATIVE=1` 可使缺失该运行时成为失败。使用 `SIGPILOT_REMOTE_DIST` 可指定单独构建的前端目录，不干扰正在运行的实例。访问码只存在于临时私有目录，默认监听环回；添加 `--lan` 可在私有 IPv4 网卡上验证。实际 USB 设备持续采集、Windows/macOS 安装包运行和跨主机 VPN 吞吐留待实机验收。
+检查使用实际 Rust 工作台服务、Demo 数据和 Chromium 的 Canvas2D 路径。覆盖访问码保护以及公开分享的免登录只读、编辑和采集权限、独占和交接，还覆盖共享名称/笔记/通道标签、统一界面与配色、时间尺及标记、数字范围测量、波形标注和撤销、分析仪搜索及 CSV/TXT 下载、界面采集、PXL 拖放和 PXL/SR/VCD 下载。发现 Saleae 运行时则额外验证 CAN；设置 `SIGPILOT_REMOTE_REQUIRE_NATIVE=1` 可使缺失该运行时成为失败。使用 `SIGPILOT_REMOTE_DIST` 可指定单独构建的前端目录，不干扰正在运行的实例。访问码只存在于临时私有目录，默认监听环回；添加 `--lan` 可在私有 IPv4 网卡上验证。此夹具仅枚举 Demo；实际 USB 验收使用正式桌面程序，见下节。
+
+### PXLogic 真机验收
+
+2026-12-15 在 Linux 主机通过正式 `sigpilot-desktop` 远程 HTTP 服务与 Chromium 验证了 `PX USB2.0 Logic 32`，设备通过 USB High Speed 连接。浏览器使用环回地址，USB 采集由桌面 Rust 后端执行。
+
+| 操作 | 实测结果 |
+| --- | --- |
+| Timer，1 MHz、32 通道、17 ms | 17,024 个样点、68,096 字节；刷新后仍恢复 Timer、17 ms 与 32 通道 |
+| Stream，1 MHz、32 通道，采集中刷新并停止 | 一次采集保留 7,569,408 个样点、30,277,632 字节；刷新后字节数、内存和波形继续更新 |
+| 2 kHz 流采在首包前停止 | 释放未完成的数据，保留原标签和设置，可在同一标签重录 |
+| 32 通道 Timer 数据导出、导入 `.pxcap` 后再导出 | 两份文件 SHA-256 相同 |
+
+复现时先按“开启与连接”启动正式桌面服务，并勾选允许远程采集与设备控制。在浏览器选择真实 PXLogic 设备，先运行上述 Timer 设置，再切换循环采集，刷新浏览器后继续观察波形和计数并手动停止。设备枚举和能力查询在物理采集中复用缓存，避免浏览器重连再次占用 USB 接口。Linux 用户需有 USB 访问权限；源代码构建使用桌面默认启用的 `rusb-transport` 支持。
+
+以上验证使用本机浏览器，未跨主机或 VPN，也未接入已知信号源。设备曾出现首包延迟数秒，尚不能据此保证长时间无丢样、吞吐上限或输入信号与协议解码正确性。实际设备触发、PWM、Windows/macOS 安装包与跨主机 LAN/VPN 仍待验收。

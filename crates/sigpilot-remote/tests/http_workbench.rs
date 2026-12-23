@@ -274,6 +274,38 @@ async fn public_device_control_does_not_require_edit_permission() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }).await.unwrap();
+    let listing: Value = serde_json::from_slice(&fixture.call("/api/v1/sessions", &cookie, None).await.1).unwrap();
+    assert_eq!(listing["captures"][0]["settings"], json!(support::Demo::settings()));
+}
+
+#[tokio::test]
+async fn reconnect_reports_live_sample_bytes_before_finalization() {
+    let fixture = Fixture::new(false, true).await;
+    let cookie = fixture.login("operator").await;
+    let session = fixture.demo.workbench.existing_session("demo").unwrap();
+    let mut metadata = session.graph.metadata().unwrap();
+    metadata.channel_count = 32;
+    metadata.unitsize = 4;
+    metadata.sample_count = 0;
+    session.graph.begin_capture(metadata).unwrap();
+    session.graph.append_samples(&[0; 64]).unwrap();
+    let (status, body) = fixture.call("/api/v1/sessions", &cookie, None).await;
+    assert_eq!(status, 200);
+    let listing: Value = serde_json::from_slice(&body).unwrap();
+    let live = &listing["sessions"][0];
+    assert_eq!(live["finalized"], false);
+    assert_eq!(live["metadata"]["sample_count"], 16);
+    assert_eq!(live["bytes"], 64);
+    let limits = json!({"capture":live["capture"],"action":{"kind":"limits","limits":{
+        "live":true,"maximum_samples":null,"sample_rate_hz":1_000_000
+    }}});
+    let path = "/api/v1/sessions/demo/view";
+    assert_eq!(fixture.call(path, &cookie, Some(limits)).await.0, 200);
+    session.graph.append_samples(&[0; 64]).unwrap();
+    let follow = json!({"capture":live["capture"],"action":{"kind":"gesture","intent":{"kind":"keep_current"}}});
+    let (status, body) = fixture.call(path, &cookie, Some(follow)).await;
+    assert_eq!(status, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["samples"], 32.0);
 }
 
 #[tokio::test]
@@ -797,6 +829,7 @@ async fn captures_outlive_requests_and_only_owner_can_cancel() {
         serde_json::from_slice(&f.call("/api/v1/sessions", &b, None).await.1).unwrap();
     assert_eq!(listing["captures"][0]["state"], "completed");
     assert_eq!(listing["captures"][0]["owned"], false);
+    assert!(listing["captures"][0].get("settings").is_none());
     assert!(
         f.demo
             .workbench
@@ -829,6 +862,10 @@ async fn captures_outlive_requests_and_only_owner_can_cancel() {
     let listing: Value =
         serde_json::from_slice(&f.call("/api/v1/sessions", &a, None).await.1).unwrap();
     assert_eq!(listing["captures"][1]["state"], "cancelled");
+    assert!(listing["captures"][1]["summary"].is_null());
+    assert!(f.demo.workbench.existing_session(job["session_id"].as_str().unwrap()).is_err());
+    let retry = json!({"session_id":job["session_id"],"settings":support::Demo::settings()});
+    assert_eq!(f.call("/api/v1/captures", &a, Some(retry)).await.0, 202);
 }
 
 #[tokio::test]

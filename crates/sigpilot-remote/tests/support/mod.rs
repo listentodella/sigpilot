@@ -159,6 +159,12 @@ impl CaptureController for Demo {
                 // Exercise queued cancellation and browser disconnection while
                 // the controller still owns a real backend acquisition.
                 std::thread::sleep(std::time::Duration::from_millis(80));
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    let mut metadata = work.workbench.existing_session("demo").unwrap().graph.metadata().unwrap();
+                    metadata.sample_count = 0;
+                    work.workbench.session(&id).unwrap().graph.begin_capture(metadata).unwrap();
+                    return Err("Cancelled before the first USB block".into());
+                }
                 work.record(&id, &settings, &analyzers, &cancel)
             })
             .await

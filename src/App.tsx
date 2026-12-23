@@ -261,7 +261,7 @@ import {
 } from "./lib/api";
 import { formatBytes, formatRate, formatSamples, formatSeconds, trimNumber } from "./lib/format";
 import { remoteId } from "./lib/remote";
-import { copyBrowserText, currentRemoteRuntime, hasWorkbenchRuntime, pickBrowserCapture, saveBrowserFile, type RemoteRuntime } from "./lib/remoteRuntime";
+import { copyBrowserText, currentRemoteRuntime, hasWorkbenchRuntime, pickBrowserCapture, RemoteCaptureCancelled, saveBrowserFile, type RemoteRuntime } from "./lib/remoteRuntime";
 import { applyCapturePresentation, capturePresentation, presentationKey, writeCapturePresentation } from "./lib/presentation";
 import { ProtocolTriggerPanel } from "./components/ProtocolTriggerPanel";
 import { mcpCaptureAnalyzers, type McpCaptureStartedEvent, type McpCaptureFinishedEvent } from "./lib/mcpCapture";
@@ -1058,6 +1058,10 @@ function syncSessionWithEffectiveCaptureMetadata(session: UiSession, summary: Ca
   };
 }
 
+function clearRemoteCapture(session: UiSession, message: string): UiSession {
+  return { ...session, busy: false, summary: null, tile: null, progress: null, memoryUsage: null, workbenchSnapshot: null, message };
+}
+
 function applyLiveCaptureSummary(session: UiSession, summary: CaptureSummary): UiSession {
   const syncedSession = syncSessionWithEffectiveCaptureMetadata(session, summary);
   const previousSamples = session.summary?.metadata.sample_count ?? 0;
@@ -1344,6 +1348,29 @@ function defaultDeviceSettings(
     triggerSamplingRateHz: 25_000_000,
     triggerPulseWidthUs: 10,
     trimAfterCapture: true,
+  };
+}
+
+function deviceSettingsForCapture(settings: CaptureSettings): UiDeviceSettings {
+  const preTriggerMs = settings.duration_ms * settings.trigger_position_percent / 100;
+  return {
+    ...defaultDeviceSettings(settings.channel_count, settings.buffer_size_mb, settings.device_id),
+    captureMode: settings.trigger_enabled ? "Trigger" : settings.mode === "Stream" ? "FreeRun" : "Timer",
+    digitalChannels: Array.from({ length: 32 }, (_, channel) => channel < settings.channel_count &&
+      (settings.enabled_channels.length === 0 || settings.enabled_channels.includes(channel))),
+    clockNegedge: settings.clock_edge,
+    externalTriggerMode: settings.external_trigger_mode,
+    glitchFilterEnabled: settings.glitch_filter_enabled,
+    triggerChannel: settings.trigger_channel,
+    triggerOutEnabled: settings.trigger_out_enabled,
+    triggerEdge: settings.trigger_kind === "Falling" ? "Falling Edge" : settings.trigger_kind === "High" ? "High Pulse" : settings.trigger_kind === "Low" ? "Low Pulse" : "Rising Edge",
+    triggerConditions: Array.from({ length: 32 }, (_, channel) => {
+      if (settings.trigger_high_mask & (1 << channel)) return "High";
+      if (settings.trigger_low_mask & (1 << channel)) return "Low";
+      return "Ignore";
+    }),
+    singleShotPreTriggerMs: preTriggerMs,
+    singleShotPostTriggerMs: settings.duration_ms - preTriggerMs,
   };
 }
 
@@ -2321,11 +2348,21 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             !dismissedRemoteSessions.current.has(record.id) && Number.isSafeInteger(record.metadata.sample_count));
           const ids = new Set(visible.map((record) => record.id));
           const removed = new Set([...known.keys()].filter((id) => !ids.has(id)));
+          const stopped = new Map<string, string>();
+          if (captureSessionRef.current) removed.delete(captureSessionRef.current);
+          for (const job of listing.captures) {
+            if (job.owned && job.state !== "running" && !job.summary && removed.delete(job.session_id)) {
+              stopped.set(job.session_id, job.state === "cancelled" ? statusT("captureStoppedEmpty") : job.error ?? "");
+            }
+          }
           const previous = new Map(known);
           known.clear();
           for (const record of visible) known.set(record.id, record.capture);
           setSessions((current) => {
-            const sessions = current.filter((session) => !removed.has(session.id) || captureSessionRef.current === session.id);
+            const sessions = current.filter((session) => !removed.has(session.id)).map((session) => {
+              const message = stopped.get(session.id);
+              return message === undefined ? session : clearRemoteCapture(session, message);
+            });
             for (const record of visible) {
               const index = sessions.findIndex((session) => session.id === record.id);
               const existing = sessions[index];
@@ -2342,6 +2379,10 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                 existing.summary.metadata.trigger?.sample_index === summary.metadata.trigger?.sample_index) continue;
               const title = record.metadata.source_device || record.id;
               const session = existing ?? makeSession(record.id, title, record.metadata.source_device || DEFAULT_DEVICE_ID);
+              if (!existing && job?.owned && job.settings && job.settings.device_id === record.metadata.source_device) {
+                session.settings = job.settings;
+                session.deviceSettings = deviceSettingsForCapture(job.settings);
+              }
               let next = applyLiveCaptureSummary(session, summary);
               if (summary.metadata.trigger) next = applyCaptureTrigger(next, summary.metadata.trigger);
               if (!existing || !same) next = { ...next, ...initialCaptureViewport(summary), workbenchSnapshot: null, tile: null };
@@ -2371,16 +2412,23 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           void refreshWorkbench(notice.capture.session_id);
         }
         if (notice.kind === "session_released") void sync();
+      } else if (event.kind === "capture_progress") {
+        if (event.session_id !== captureSessionRef.current) {
+          queueCaptureUiUpdate(event.session_id, { progress: event.progress, memoryUsage: event.usage });
+        } else if (event.usage) {
+          queueCaptureUiUpdate(event.session_id, { memoryUsage: event.usage });
+        }
       } else if (event.kind === "resync_required") {
         void sync();
         for (const session of sessionsRef.current) if (session.summary && !session.busy) void refreshWorkbench(session.id);
       } else if (["capture_started", "capture_finished", "capture_imported", "capture_updated", "capture_closed", "capture_changed"].includes(event.kind)) {
+        if (event.kind === "capture_started") pendingCaptureUiRef.current.delete(event.session_id);
         if (event.kind !== "capture_updated" || event.update?.session_id !== captureSessionRef.current) void sync();
       }
     });
     void sync();
     return () => { disposed = true; unlisten(); };
-  }, [remote, receiveWorkbenchResult, refreshWorkbench, statusT]);
+  }, [remote, receiveWorkbenchResult, refreshWorkbench, queueCaptureUiUpdate, statusT]);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -2567,21 +2615,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         session.message = i18n.t("advanced:mcpCaptureStarted");
         session.analyzers = mcpCaptureAnalyzers(sessionId, analyzers);
         session.channelLabels = channelLabelsForCount(settings.channel_count);
-        session.deviceSettings = {
-          ...session.deviceSettings,
-          bufferSizeMb: settings.buffer_size_mb,
-          captureMode: settings.trigger_enabled ? "Trigger" : settings.mode === "Stream" ? "FreeRun" : "Timer",
-          digitalChannels: Array.from({ length: 32 }, (_, channel) => channel < settings.channel_count &&
-            (settings.enabled_channels.length === 0 || settings.enabled_channels.includes(channel))),
-          clockNegedge: settings.clock_edge,
-          externalTriggerMode: settings.external_trigger_mode,
-          glitchFilterEnabled: settings.glitch_filter_enabled,
-          triggerChannel: settings.trigger_channel,
-          triggerOutEnabled: settings.trigger_out_enabled,
-          triggerEdge: settings.trigger_kind === "Falling" ? "Falling Edge" : settings.trigger_kind === "High" ? "High Pulse" : settings.trigger_kind === "Low" ? "Low Pulse" : "Rising Edge",
-          singleShotPreTriggerMs: settings.duration_ms * settings.trigger_position_percent / 100,
-          singleShotPostTriggerMs: settings.duration_ms * (100 - settings.trigger_position_percent) / 100,
-        };
+        session.deviceSettings = deviceSettingsForCapture(settings);
         setSessions((current) => current.some((item) => item.id === sessionId) ? current : [...current, session]);
         setActiveSessionId(sessionId);
         setDraftSelectedDevice(settings.device_id);
@@ -3268,7 +3302,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     if (!useBackendFrameLoop()) return;
     const session = activeSession;
     if (!session?.id || !session.summary) return;
-    setSessionFrameLive(session.id, session.busy);
+    setSessionFrameLive(session.id, session.busy && !remote);
     void setGraphViewLimits(session.id, {
       live: session.busy,
       maximum_samples: session.viewportMaxSamples ?? null,
@@ -3304,7 +3338,13 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       }
     }
     previousSessionBusyRef.current = session.busy;
-  }, [activeSession?.busy, activeSession?.id, activeSession?.summary, activeSession?.viewportMaxSamples]);
+  }, [activeSession?.busy, activeSession?.id, activeSession?.summary?.metadata.captured_at,
+    activeSession?.summary?.metadata.sample_rate_hz, activeSession?.viewportMaxSamples, remote]);
+
+  useEffect(() => {
+    if (!remote || !activeSession?.summary) return;
+    invalidateSessionFrame(activeSession.id);
+  }, [remote, activeSession?.id, activeSession?.busy, activeSession?.summary?.metadata.sample_count]);
 
   // Circuit breaker. The backend frame loop replaces the tile pipeline, so if it
   // stops producing usable frames the graph would have no other source. When the
@@ -3322,7 +3362,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   useEffect(() => {
     if (!useBackendFrameLoop()) return;
     const sessionId = activeSession?.id;
-    if (!sessionId || frameLoopHealthy) return;
+    if (!sessionId || frameLoopHealthy || readFrameHealth(sessionId)) return;
     releaseSessionFrameLoop(sessionId);
   }, [activeSession?.id, frameLoopHealthy]);
 
@@ -3332,7 +3372,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     if (!useBackendFrameLoop()) return;
     if (!activeSession?.id) return;
     invalidateSessionFrame(activeSession.id);
-  }, [activeSession?.id, visibleChannelSignature]);
+  }, [activeSession?.id, visibleChannelSignature, graphAnalyzerDecodeSignature]);
 
   useEffect(() => {
     if (useBackendFrameLoop() && frameLoopHealthy) {
@@ -4096,7 +4136,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       });
     } catch (error) {
       pendingCaptureUiRef.current.delete(session.id);
-      updateSession(session.id, (current) => ({ ...current, message: String(error) }));
+      const message = error instanceof RemoteCaptureCancelled ? statusT("captureStoppedEmpty") : String(error);
+      updateSession(session.id, (current) => remote && !remote.owns(session.id)
+        ? clearRemoteCapture(current, message) : { ...current, message });
     } finally {
       updateSession(session.id, (current) => ({ ...current, busy: false }));
       if (captureSessionRef.current === session.id) {

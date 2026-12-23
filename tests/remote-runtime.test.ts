@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { RemoteRuntime } from "../src/lib/remoteRuntime.ts";
+
+function viewportFixture(context: TestContext, nextCapture = "usb-1") {
+  const runtime = new RemoteRuntime({
+    client: { id: "owner", name: "Browser" }, share_mode: "protected", can_capture: true, can_edit: false,
+  });
+  context.after(() => runtime.dispose());
+  const requests: string[] = [];
+  let revision = 0;
+  context.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (url.endsWith("/context")) {
+      revision++;
+      return Response.json({ session_id: "session", capture_id: revision === 1 ? "usb-1" : nextCapture, data_revision: String(revision) });
+    }
+    const { capture } = JSON.parse(String(options.body));
+    requests.push(`${capture.capture_id}/${capture.data_revision}`);
+    if (requests.length === 1) return Response.json({ error: "Capture changed" }, { status: 409 });
+    return new Response("PXGF1");
+  });
+  return { runtime, requests };
+}
+
+const frame = { frame_id: 1, waveform: { start_sample: 0, sample_count: 1000, pixels: 100, channels: [0] }, analyzers: [] };
+
+test("a live frame refreshes its revision once after the device finishes capturing", async (context) => {
+  const { runtime, requests } = viewportFixture(context);
+  const bytes = await runtime.frame("session", frame);
+  assert.equal(new TextDecoder().decode(bytes), "PXGF1");
+  assert.deepEqual(requests, ["usb-1/1", "usb-1/2"]);
+});
+
+test("a stale frame never replays against a replacement capture", async (context) => {
+  const { runtime, requests } = viewportFixture(context, "usb-2");
+  await assert.rejects(runtime.frame("session", frame), /Capture changed/);
+  assert.deepEqual(requests, ["usb-1/1"]);
+  assert.equal((await runtime.reference("session")).capture_id, "usb-2");
+});
+
+test("a viewport conflict clears the cache without applying a relative pan twice", async (context) => {
+  const { runtime, requests } = viewportFixture(context);
+  const intent = { kind: "pan_samples" as const, delta_samples: 10 };
+  await assert.rejects(runtime.view("session", { kind: "gesture", intent }), /Capture changed/);
+  assert.deepEqual(requests, ["usb-1/1"]);
+  assert.equal((await runtime.reference("session")).data_revision, "2");
+});
+
+test("stopping before the first USB block releases the tab for a fresh capture", async (context) => {
+  const runtime = new RemoteRuntime({
+    client: { id: "owner", name: "Browser" }, share_mode: "protected", can_capture: true, can_edit: false,
+  });
+  context.after(() => runtime.dispose());
+  const job = { id: "job", session_id: "session", owned: true, summary: null };
+  const capture = { session_id: "session", capture_id: "usb-1", data_revision: "1" };
+  let running = true;
+  context.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/context")) return Response.json({ ...capture, capture_id: "usb-2" });
+    assert.equal(url, "/api/v1/sessions");
+    return Response.json({
+      sessions: running ? [{ id: "session", capture, owned: true }] : [],
+      captures: [{ ...job, state: running ? "running" : "cancelled" }],
+    });
+  });
+  await runtime.list();
+  assert.equal(runtime.owns("session"), true);
+  assert.equal((await runtime.reference("session")).capture_id, "usb-1");
+  running = false;
+  await runtime.list();
+  assert.equal(runtime.owns("session"), false);
+  assert.equal((await runtime.reference("session")).capture_id, "usb-2");
+});

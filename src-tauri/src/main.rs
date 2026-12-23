@@ -49,6 +49,12 @@ fn encode_graph_frame_bytes(frame: GraphFrameResponse) -> CommandResult<Vec<u8>>
     sigpilot_graph::transport::encode_graph_frame(frame).map_err(to_string)
 }
 
+#[derive(Default)]
+struct DeviceInventory {
+    devices: Vec<DeviceInfo>,
+    capabilities: HashMap<String, HardwareCaptureCapabilities>,
+}
+
 #[derive(Clone)]
 struct AppState {
     remote_events: Arc<sigpilot_remote::events::Events>,
@@ -56,6 +62,7 @@ struct AppState {
     mcp: Arc<tokio::sync::Mutex<Option<sigpilot_mcp::desktop::DesktopMcpServer>>>,
     cancel: Arc<AtomicBool>,
     active_capture: Arc<Mutex<Option<ActiveCapture>>>,
+    inventory: Arc<Mutex<DeviceInventory>>,
     /// Hardware-agnostic device drivers. Every device-id lookup goes through this,
     /// so adding a vendor is a registration change rather than a command-layer change.
     devices: Arc<DeviceRegistry>,
@@ -69,12 +76,37 @@ impl Default for AppState {
             mcp: Arc::default(),
             cancel: Arc::default(),
             active_capture: Arc::default(),
+            inventory: Arc::default(),
             devices: Arc::new(DeviceRegistry::with_builtin_drivers()),
         }
     }
 }
 
 impl AppState {
+    fn list_devices(&self) -> Vec<DeviceInfo> {
+        let active = self.active_capture.lock();
+        let mut inventory = self.inventory.lock();
+        if !active.as_ref().is_some_and(ActiveCapture::uses_hardware) {
+            let devices = self.devices.list_devices();
+            inventory.capabilities.retain(|id, _| devices.iter().any(|device| device.id == *id && device.ready));
+            inventory.devices = devices;
+        }
+        inventory.devices.clone()
+    }
+
+    fn device_capabilities(&self, id: &str) -> CommandResult<HardwareCaptureCapabilities> {
+        let active = self.active_capture.lock();
+        let mut inventory = self.inventory.lock();
+        if active.as_ref().is_some_and(ActiveCapture::uses_hardware) && id != FakeBackend::DEVICE_ID {
+            return inventory.capabilities.get(id).cloned()
+                .ok_or_else(|| "Refresh devices after the active capture finishes".to_string());
+        }
+        let capabilities = self.devices.capabilities(id)
+            .map_err(|error| format!("device {id} is not currently connected ({error})"))?;
+        inventory.capabilities.insert(id.to_string(), capabilities.clone());
+        Ok(capabilities)
+    }
+
     fn session(&self, session_id: &str) -> CommandResult<Arc<GraphSession>> {
         let session = self.workbench.session(session_id).map_err(to_string)?;
         self.workbench
@@ -101,6 +133,41 @@ impl AppState {
 struct ActiveCapture {
     device_id: String,
     session_id: String,
+}
+
+impl ActiveCapture {
+    fn uses_hardware(&self) -> bool {
+        self.device_id != FakeBackend::DEVICE_ID
+    }
+}
+
+#[cfg(test)]
+mod device_inventory_tests {
+    use super::*;
+    use sigpilot_core::{fake::FakeDriver, pxview_profile::generic_logic_capture_capabilities};
+
+    #[test]
+    fn hardware_capture_reuses_inventory_until_idle_scan() {
+        let state = AppState {
+            devices: Arc::new(DeviceRegistry::new(vec![Arc::new(FakeDriver::new())]).unwrap()),
+            ..AppState::default()
+        };
+        let mut device = state.list_devices().remove(0);
+        device.id = "usb:test".into();
+        device.kind = sigpilot_core::DeviceKind::Usb;
+        let capabilities = generic_logic_capture_capabilities(&device.id, "Test USB");
+        state.inventory.lock().devices.push(device.clone());
+        state.inventory.lock().capabilities.insert(device.id.clone(), capabilities.clone());
+        *state.active_capture.lock() = Some(ActiveCapture {
+            session_id: "remote-test".into(), device_id: device.id.clone(),
+        });
+        assert!(state.list_devices().contains(&device));
+        assert_eq!(state.device_capabilities(&device.id).unwrap(), capabilities);
+        assert!(state.device_capabilities("usb:unknown").is_err());
+        *state.active_capture.lock() = None;
+        assert!(!state.list_devices().contains(&device));
+        assert!(!state.inventory.lock().capabilities.contains_key(&device.id));
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -253,7 +320,7 @@ struct ExtensionPackage {
 
 #[tauri::command]
 fn list_devices(state: State<'_, AppState>) -> CommandResult<Vec<DeviceInfo>> {
-    Ok(state.devices.list_devices())
+    Ok(state.list_devices())
 }
 
 #[tauri::command]
@@ -261,10 +328,7 @@ fn device_capabilities(
     state: State<'_, AppState>,
     device_id: String,
 ) -> CommandResult<HardwareCaptureCapabilities> {
-    state
-        .devices
-        .capabilities(&device_id)
-        .map_err(|error| format!("device {device_id} is not currently connected ({error})"))
+    state.device_capabilities(&device_id)
 }
 
 /// Prepare any device, whichever driver owns it.
@@ -292,6 +356,13 @@ async fn prepare_device(
 ) -> CommandResult<()> {
     let app_state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let active = app_state.active_capture.lock();
+        if let Some(capture) = active.as_ref() {
+            if capture.device_id == device_id {
+                return Ok(());
+            }
+            return Err("Cannot prepare a device while capture is active".into());
+        }
         let diagnostics_app = app.clone();
         let mut diagnostics = |event: DiagnosticEvent| {
             let _ = diagnostics_app.emit("usb_diagnostic", &event);

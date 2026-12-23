@@ -1809,6 +1809,7 @@ function drawCachedWaveLayer(
   if (!cacheMatches) {
     const canReusePreviousCache = Boolean(
       cache &&
+      rasterOverlapsViewport(cache.tile.start_sample, cache.tile.sample_count, viewportStart, viewportSamples) &&
       cache.height === canvas.height &&
       sameChannelColors(cache.channelColors, activeUiTheme().channelColors) &&
       sameWaveformThemeColors(cache.themeColors, activeWaveformThemeColors()) &&

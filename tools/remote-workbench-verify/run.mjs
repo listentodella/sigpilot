@@ -515,7 +515,7 @@ try {
   await cdp("Page.reload", {}, publicEditor);
   await until(() => evaluate(publicEditor, waveformReady), "public editor reconnects on reload");
   await openPanel(publicEditor, "Notes");
-  assert.equal(await evaluate(publicEditor, "document.querySelector('.captureNotesTextArea')?.value"), "Edited from the public link");
+  await until(() => evaluate(publicEditor, "document.querySelector('.captureNotesTextArea')?.value==='Edited from the public link'"), "public editor restores the host notes after reload");
   await screenshot(publicEditor, "remote-public-editor.png");
   report.checks.push("A host can grant edit permission to the public link: anonymous edits persist without enabling device control");
 
@@ -529,11 +529,21 @@ try {
   const timerMode = "[...document.querySelectorAll('.modeButtonGroup button')].find(button=>button.textContent==='Timer')";
   await until(() => evaluate(publicOperator, `(${timerMode})?.disabled===false`), "public device settings can be edited when granted");
   await evaluate(publicOperator, `(${timerMode}).click()`);
+  await evaluate(publicOperator, fill(".modeButtonGroup + label input", "17"));
   await evaluate(publicOperator, "document.querySelector('.saleaeCaptureButton').click()");
   await until(() => evaluate(publicOperator, "fetch('/api/v1/sessions').then(response=>response.json()).then(value=>value.sessions.some(session=>session.owned && session.finalized))"), "public browser finishes a new Demo capture");
   await until(() => evaluate(publicOperator, waveformReady), "public browser displays the recorded waveform");
   await screenshot(publicOperator, "remote-public-recording.png");
   report.checks.push("With a separate host grant, the public browser changes device settings and records a new Demo capture without signing in");
+  await cdp("Page.reload", {}, publicOperator);
+  await until(() => evaluate(publicOperator, "document.querySelectorAll('.sessionTab').length >= 2"), "recorded tab restored");
+  const recordedIndex = await evaluate(publicOperator, "fetch('/api/v1/sessions').then(response=>response.json()).then(value=>value.sessions.findIndex(session=>session.owned))");
+  assert(recordedIndex >= 0);
+  await until(() => evaluate(publicOperator, `!!document.querySelectorAll('.sessionTab')[${recordedIndex}]`), "owned tab ready");
+  await evaluate(publicOperator, `document.querySelectorAll('.sessionTab')[${recordedIndex}].click()`);
+  await openPanel(publicOperator, "Device Settings");
+  await until(() => evaluate(publicOperator, `(${timerMode})?.classList.contains('active') && document.querySelector('.modeButtonGroup + label input')?.value==='17'`), "recording mode and duration after reconnect");
+  report.checks.push("Reload restores the recording browser's Timer mode and duration");
   report.passed = true;
 } catch (e) {
   report.error = e.stack;

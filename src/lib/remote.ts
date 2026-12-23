@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CaptureMetadata, CaptureSummary, DeviceInfo, HardwareCaptureCapabilities } from "./api";
+import type { CaptureMetadata, CaptureSettings, CaptureSummary, DeviceInfo, HardwareCaptureCapabilities } from "./api";
 import type { CaptureRef, WorkbenchSnapshot } from "./workbench";
 
 export type RemoteShareMode = "protected" | "public_view";
@@ -45,6 +45,7 @@ export interface RemoteSession {
 export interface RemoteJob {
   id: string;
   session_id: string;
+  settings?: CaptureSettings;
   state: string;
   error: string | null;
   summary: CaptureSummary | null;

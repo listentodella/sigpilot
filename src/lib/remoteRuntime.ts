@@ -1,6 +1,6 @@
 import type {
   AnalyzerDecodeBatchRequest, AnalyzerDecodeFrameSliceRequest, AnalyzerDecodeFrameSliceResult,
-  AnalyzerFrameTableRequest, AnalyzerFrameTableWindow, CaptureCallbacks, CaptureProgress,
+  AnalyzerFrameTableRequest, AnalyzerFrameTableWindow, CaptureCallbacks, CaptureMemoryUsage, CaptureProgress,
   CaptureSettings, CaptureSummary, CaptureTriggerMetadata, DemoAnalyzerSettings,
   GraphFrameRequest, OpenCaptureResult, SaleaeSessionMetadata, SessionView, SigrokDecoderCatalog,
   SigrokDecoderCatalogItem, TrimCaptureRequest, ViewIntent, ViewLimits,
@@ -11,7 +11,7 @@ import type { CaptureRef, WorkbenchEvent, WorkbenchSnapshot } from "./workbench"
 
 type RemoteEvent =
   | { kind: "workbench_event"; event: WorkbenchEvent }
-  | { kind: "capture_progress"; session_id: string; progress: CaptureProgress }
+  | { kind: "capture_progress"; session_id: string; progress: CaptureProgress; usage?: CaptureMemoryUsage }
   | { kind: "capture_updated"; update: { session_id: string; summary: CaptureSummary } }
   | { kind: "capture_triggered"; session_id: string; trigger: CaptureTriggerMetadata }
   | { kind: "capture_started" | "capture_finished" | "capture_imported" | "capture_closed" | "capture_changed"; session_id: string }
@@ -68,6 +68,8 @@ export function pickBrowserCapture(): Promise<File | null> {
     input.click();
   });
 }
+
+export class RemoteCaptureCancelled extends Error {}
 
 export class RemoteRuntime {
   readonly connection: RemoteConnection;
@@ -134,7 +136,15 @@ export class RemoteRuntime {
       if (session.owned) this.owned.add(session.id);
     }
     for (const job of listing.captures) {
-      if (job.owned && job.state === "running") this.jobs.set(job.session_id, job.id);
+      if (!job.owned) continue;
+      if (job.state === "running") this.jobs.set(job.session_id, job.id);
+      else {
+        if (this.jobs.get(job.session_id) === job.id) this.jobs.delete(job.session_id);
+        if (!job.summary && !listing.sessions.some((session) => session.id === job.session_id)) {
+          this.owned.delete(job.session_id);
+          this.forgetReference(job.session_id);
+        }
+      }
     }
     return listing;
   }
@@ -148,17 +158,24 @@ export class RemoteRuntime {
     return value;
   }
 
+  private forgetReference(id: string) {
+    this.references.delete(id);
+    this.pendingReferences.delete(id);
+  }
+
   async reference(id: string): Promise<CaptureRef> {
     const stored = this.references.get(id);
     if (stored) return stored;
     const pending = this.pendingReferences.get(id);
     if (pending) return pending;
-    const request = this.request<CaptureRef>(sessionPath(id, "context"))
+    const request: Promise<CaptureRef> = this.request<CaptureRef>(sessionPath(id, "context"))
       .then((reference) => {
-        this.references.set(id, reference);
+        if (this.pendingReferences.get(id) === request && !this.references.has(id)) this.references.set(id, reference);
         return reference;
       })
-      .finally(() => this.pendingReferences.delete(id));
+      .finally(() => {
+        if (this.pendingReferences.get(id) === request) this.pendingReferences.delete(id);
+      });
     this.pendingReferences.set(id, request);
     return request;
   }
@@ -172,13 +189,28 @@ export class RemoteRuntime {
     return { session_id, capture_id, data_revision };
   }
 
-  async frame(id: string, request: GraphFrameRequest) {
-    const capture = this.captureRef(await this.reference(id));
-    return (await remoteRequest(sessionPath(id, "frame"), { capture, request }, this.controller.signal)).arrayBuffer();
+  private async viewportRequest<T>(id: string, retryable: boolean, send: (capture: CaptureRef) => Promise<T>): Promise<T> {
+    const reference = await this.reference(id);
+    try {
+      return await send(this.captureRef(reference));
+    } catch (error) {
+      if (!(error instanceof RemoteError) || error.status !== 409 || this.controller.signal.aborted) throw error;
+      if (this.references.get(id) === reference) this.forgetReference(id);
+      if (!retryable) throw error;
+      const current = await this.reference(id);
+      if (current.capture_id !== reference.capture_id || current.data_revision === reference.data_revision) throw error;
+      return send(this.captureRef(current));
+    }
+  }
+
+  frame(id: string, request: GraphFrameRequest) {
+    return this.viewportRequest(id, !request.view || request.view.kind === "keep_current", async (capture) =>
+      (await remoteRequest(sessionPath(id, "frame"), { capture, request }, this.controller.signal)).arrayBuffer());
   }
 
   view(id: string, action: { kind: "gesture"; intent: ViewIntent } | { kind: "limits"; limits: ViewLimits }) {
-    return this.captureRequest<SessionView>(id, "view", { action });
+    return this.viewportRequest(id, action.kind === "limits", (capture) =>
+      this.request<SessionView>(sessionPath(id, "view"), { capture, action }));
   }
 
   private async readAnalysis<T>(path: string, body?: object): Promise<T> {
@@ -255,7 +287,7 @@ export class RemoteRuntime {
         session_id: id, replace, settings, protocol_trigger: protocolTrigger,
         analyzers: analyzers.flatMap(({ settings }) => settings.protocol === "Native" || settings.protocol === "Hla" ? [] : [settings]),
       });
-      this.references.delete(id);
+      this.forgetReference(id);
       this.jobs.set(id, job.id);
       while (job.state === "running" && !this.controller.signal.aborted) {
         await new Promise((resolve) => setTimeout(resolve, 250));
@@ -265,8 +297,12 @@ export class RemoteRuntime {
           if (this.controller.signal.aborted) throw error;
         }
       }
-      this.references.delete(id);
-      if (!job.summary) throw new Error(job.error ?? "Capture stopped before producing data");
+      this.forgetReference(id);
+      if (!job.summary) {
+        await this.list().catch(() => undefined);
+        if (job.state === "cancelled") throw new RemoteCaptureCancelled(job.error ?? "Capture cancelled");
+        throw new Error(job.error ?? "Capture stopped before producing data");
+      }
       this.owned.add(id);
       return job.summary;
     } finally {
@@ -287,13 +323,13 @@ export class RemoteRuntime {
 
   async release(id: string) {
     if (this.owns(id)) await this.captureRequest(id, "release", {});
-    this.references.delete(id);
+    this.forgetReference(id);
     this.owned.delete(id);
   }
 
   async trim(id: string, request: TrimCaptureRequest) {
     const summary = await this.captureRequest<CaptureSummary>(id, "trim", request);
-    this.references.delete(id);
+    this.forgetReference(id);
     return summary;
   }
 

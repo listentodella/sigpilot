@@ -9,23 +9,15 @@ pub struct RemoteState(pub tokio::sync::Mutex<Option<RemoteServer>>);
 struct DesktopController(AppHandle);
 impl CaptureController for DesktopController {
     fn devices(&self) -> Result<Vec<sigpilot_core::DeviceInfo>, String> {
-        Ok(self.0.state::<AppState>().devices.list_devices())
+        Ok(self.0.state::<AppState>().list_devices())
     }
     fn capabilities(&self, id: &str) -> Result<sigpilot_core::HardwareCaptureCapabilities, String> {
-        self.0
-            .state::<AppState>()
-            .devices
-            .capabilities(id)
-            .map_err(|e| e.to_string())
+        self.0.state::<AppState>().device_capabilities(id)
     }
     fn prepare(&self, id: String) -> CaptureFuture {
         let app = self.0.clone();
         Box::pin(async move {
-            let state = app.state::<AppState>();
-            if state.active_capture.lock().is_some() {
-                return Err("Cannot prepare a device while capture is active".into());
-            }
-            crate::prepare_device(app.clone(), state, id).await?;
+            crate::prepare_device(app.clone(), app.state::<AppState>(), id).await?;
             Ok(serde_json::Value::Null)
         })
     }

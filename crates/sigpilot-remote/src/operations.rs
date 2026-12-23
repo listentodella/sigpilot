@@ -86,9 +86,14 @@ async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
         let g = graph(&s, &id).ok()?;
         let c = s.workbench.context(&id).ok()?;
         let metadata = g.metadata()?;
-        let bytes = g.capture().map(|capture| capture.samples.len())
-            .or_else(|| g.sparse_capture().map(|capture| capture.channels.iter().map(|channel| channel.transitions.len().saturating_mul(8)).sum()))
-            .unwrap_or(0);
+        let bytes = if c.finalized {
+            g.capture().map(|capture| capture.samples.len())
+                .or_else(|| g.sparse_capture().map(|capture| capture.channels.iter().map(|channel| channel.transitions.len().saturating_mul(8)).sum()))
+                .unwrap_or(0)
+        } else {
+            usize::try_from(metadata.sample_count).unwrap_or(usize::MAX)
+                .saturating_mul(usize::from(metadata.unitsize))
+        };
         Some(json!({"id":id,"metadata":metadata,"bytes":bytes,"finalized":c.finalized,"capture":c.capture,"owned":owners.get(&id)==Some(&client.id)}))
     }).collect::<Vec<_>>();
     let jobs = s
@@ -99,6 +104,9 @@ async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
         .map(|j| {
             let mut v = serde_json::to_value(j).unwrap();
             v["owned"] = json!(j.owner == client.id);
+            if j.owner == client.id && (j.state == "running" || j.summary.is_some()) {
+                v["settings"] = json!(j.settings);
+            }
             v
         })
         .collect::<Vec<_>>();
@@ -230,10 +238,7 @@ async fn view(State(s): State<Arc<Service>>, Extension(client): Extension<Client
         let total = current.sample_count.0;
         let value = match input.action {
             ViewAction::Gesture { intent } => viewport.apply_view_intent(total, &intent),
-            ViewAction::Limits { limits } => {
-                let view = viewport.set_view_limits(total, limits);
-                viewport.set_session_view(total, view.start_sample, view.samples)
-            }
+            ViewAction::Limits { limits } => viewport.set_view_limits(total, limits),
         };
         Ok(json!(value))
     })())
@@ -606,6 +611,7 @@ async fn start_capture(
         state: "running".into(),
         error: None,
         summary: None,
+        settings: request.settings.clone(),
         owner: client.id,
         cancel_requested: false,
     };
@@ -641,6 +647,11 @@ async fn start_capture(
             }
         };
         let mut jobs = s.jobs.lock().unwrap();
+        if result.is_err() && !s.workbench.context(&job.session_id).is_ok_and(|context| context.finalized) {
+            s.workbench.release_session(&job.session_id);
+            s.owners.lock().unwrap().remove(&job.session_id);
+            s.viewports.lock().unwrap().entries.remove(&job.session_id);
+        }
         if let Some(j) = jobs.iter_mut().find(|j| j.id == job.id) {
             match result {
                 Ok(v) => {
@@ -664,10 +675,6 @@ async fn start_capture(
             }
         }
         drop(jobs);
-        if s.workbench.context(&job.session_id).is_err() {
-            s.workbench.release_session(&job.session_id);
-            s.owners.lock().unwrap().remove(&job.session_id);
-        }
         s.events
             .publish(json!({"kind":"capture_finished","session_id":job.session_id}));
     });

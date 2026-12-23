@@ -150,6 +150,8 @@ pub struct CaptureJob {
     pub error: Option<String>,
     pub summary: Option<Value>,
     #[serde(skip)]
+    settings: CaptureSettings,
+    #[serde(skip)]
     owner: String,
     #[serde(skip)]
     cancel_requested: bool,

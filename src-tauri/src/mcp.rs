@@ -15,15 +15,11 @@ struct DesktopCaptureController(AppHandle);
 
 impl sigpilot_mcp::capture::CaptureController for DesktopCaptureController {
     fn devices(&self) -> Result<Vec<sigpilot_core::DeviceInfo>, String> {
-        Ok(self.0.state::<AppState>().devices.list_devices())
+        Ok(self.0.state::<AppState>().list_devices())
     }
 
     fn capabilities(&self, id: &str) -> Result<sigpilot_core::HardwareCaptureCapabilities, String> {
-        self.0
-            .state::<AppState>()
-            .devices
-            .capabilities(id)
-            .map_err(to_string)
+        self.0.state::<AppState>().device_capabilities(id)
     }
 
     fn start(
