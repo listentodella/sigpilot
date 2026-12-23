@@ -4,6 +4,7 @@ mod device_ops;
 mod hla_ops;
 mod measure_ops;
 mod parse;
+mod serve_ops;
 mod skill_ops;
 mod udev_ops;
 
@@ -29,6 +30,7 @@ use crate::{
         format_duration_s, format_hz, parse_channel, parse_channels, parse_duration_ms,
         parse_kv_setting, parse_labels, parse_rate_hz, parse_sample_or_time, parse_volts,
     },
+    serve_ops::cmd_serve,
     skill_ops::{install_skill, skill_status, SkillTarget, EMBEDDED_SKILL_MD},
     udev_ops::{install_udev_rules, EMBEDDED_UDEV_RULES},
 };
@@ -65,6 +67,7 @@ fn run() -> Result<()> {
         "edges" => cmd_edges(rest),
         "convert" => cmd_convert(rest),
         "hla" => cmd_hla(rest),
+        "serve" => cmd_serve(rest),
         "skill" => cmd_skill(rest),
         "udev" => cmd_udev(rest),
         other => bail!("unknown command '{other}'; run `sigpilot --help`"),
@@ -88,6 +91,7 @@ COMMANDS:
   edges     Query exact rising/falling edge timestamps on a channel
   convert   Convert between .sigcap, .sal (Saleae), .vcd, and .sr (sigrok)
   hla       List, install, or remove named Python High-Level Analyzers
+  serve     Run or manage the headless remote workbench HTTP server (auto-replaces existing)
   skill     Print or install the embedded Agent skill (Claude Code / Codex / Cursor / Agents)
   udev      Print or install Linux USB udev permission rules (PXLogic / Saleae / Kingst)
 

@@ -880,3 +880,77 @@ async fn event_ring_recovers_from_a_slow_browser() {
     let page = events.read(79).await;
     assert_eq!(page["events"][0]["i"], 79);
 }
+
+#[tokio::test]
+async fn multiple_origins_match_host_and_origin_pairs() {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    let url_ip = format!("http://127.0.0.1:{port}");
+    let url_local = format!("http://localhost:{port}");
+    let demo = support::Demo::new();
+    let directory = std::env::temp_dir().join(format!(
+        "sigpilot-remote-multi-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let server = RemoteServer::start(
+        demo.workbench.clone(),
+        demo.clone(),
+        demo.events.clone(),
+        Settings {
+            port,
+            public_url: url_ip.clone(),
+            extra_public_urls: vec![url_local.clone()],
+            share_mode: ShareMode::Public,
+            can_edit: true,
+            can_capture: true,
+            ..Default::default()
+        },
+        directory.clone(),
+        Arc::new(|path| {
+            (path == "/web.html").then(|| Asset {
+                bytes: b"<!doctype html>".to_vec(),
+                mime: "text/html".into(),
+            })
+        }),
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Primary IP origin works.
+    let res = http
+        .get(format!("{url_ip}/"))
+        .header("host", format!("127.0.0.1:{port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Secondary localhost origin works with matching Host + Origin.
+    let res = http
+        .post(format!("{url_ip}/api/v1/connection"))
+        .header("host", format!("localhost:{port}"))
+        .header("origin", &url_local)
+        .header("x-sigpilot-remote", "1")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Cross-paired Host (localhost) + Origin (127.0.0.1) is rejected.
+    let res = http
+        .post(format!("{url_ip}/api/v1/connection"))
+        .header("host", format!("localhost:{port}"))
+        .header("origin", &url_ip)
+        .header("x-sigpilot-remote", "1")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(directory);
+}

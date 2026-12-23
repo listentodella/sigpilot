@@ -70,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             share_mode,
             can_edit,
             can_capture,
+            ..Default::default()
         },
         directory.clone(),
         support::assets(

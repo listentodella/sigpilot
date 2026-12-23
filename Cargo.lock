@@ -3388,11 +3388,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "libc",
+ "parking_lot",
  "serde",
  "serde_json",
  "sigpilot-analysis",
  "sigpilot-core",
  "sigpilot-file",
+ "sigpilot-graph",
+ "sigpilot-remote",
+ "sigpilot-workbench",
+ "tokio",
 ]
 
 [[package]]
@@ -3501,6 +3507,7 @@ name = "sigpilot-remote"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

@@ -8,6 +8,7 @@ export interface RemoteSettings {
   port: number;
   listen_on_lan: boolean;
   public_url: string;
+  extra_public_urls?: string[];
   share_mode: RemoteShareMode;
   can_edit: boolean;
   can_capture: boolean;
@@ -33,6 +34,7 @@ export interface RemoteStatus {
 export interface RemoteSetup {
   status: RemoteStatus;
   suggested_lan_url: string | null;
+  suggested_lan_urls?: string[];
 }
 export interface RemoteSession {
   id: string;

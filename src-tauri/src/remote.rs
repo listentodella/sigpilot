@@ -81,19 +81,11 @@ fn settings(app: &AppHandle) -> Settings {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
-fn lan_url(port: u16) -> Option<String> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    if ip.is_unspecified() || ip.is_loopback() {
-        return None;
-    }
-    Some(format!("http://{ip}:{port}"))
-}
 #[derive(Serialize)]
 pub struct Setup {
     status: Status,
     suggested_lan_url: Option<String>,
+    suggested_lan_urls: Vec<String>,
 }
 #[tauri::command]
 pub async fn remote_setup(app: AppHandle, state: State<'_, RemoteState>) -> CommandResult<Setup> {
@@ -105,8 +97,10 @@ pub async fn remote_setup(app: AppHandle, state: State<'_, RemoteState>) -> Comm
             settings: settings(&app),
             ..Status::default()
         });
+    let suggested_lan_urls = sigpilot_remote::detect_lan_urls(status.settings.port);
     Ok(Setup {
-        suggested_lan_url: lan_url(status.settings.port),
+        suggested_lan_url: suggested_lan_urls.first().cloned(),
+        suggested_lan_urls,
         status,
     })
 }

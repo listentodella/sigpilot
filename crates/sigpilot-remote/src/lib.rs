@@ -70,6 +70,8 @@ pub struct Settings {
     pub listen_on_lan: bool,
     pub public_url: String,
     #[serde(default)]
+    pub extra_public_urls: Vec<String>,
+    #[serde(default)]
     pub share_mode: ShareMode,
     pub can_edit: bool,
     pub can_capture: bool,
@@ -80,47 +82,165 @@ impl Default for Settings {
             port: 10532,
             listen_on_lan: false,
             public_url: "http://127.0.0.1:10532".into(),
+            extra_public_urls: vec![],
             share_mode: ShareMode::default(),
             can_edit: false,
             can_capture: false,
         }
     }
 }
-impl Settings {
-    fn origin(&self) -> io::Result<String> {
-        let url = reqwest::Url::parse(&self.public_url).map_err(io::Error::other)?;
-        if self.port < 1024
-            || url.host_str().is_none()
-            || !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.path() != "/"
-        {
-            return Err(io::Error::other(
-                "Use a root HTTP/HTTPS URL and a port between 1024 and 65535",
-            ));
+
+fn is_cgnat_v4(ip: Ipv4Addr) -> bool {
+    (u32::from(ip) & 0xffc00000) == 0x64400000
+}
+
+fn is_private_http_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || is_cgnat_v4(ip),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+fn parse_allowed_origin(raw: &str, port: u16) -> io::Result<String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(io::Error::other)?;
+    if port < 1024
+        || url.host_str().is_none()
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(io::Error::other(
+            "Use a root HTTP/HTTPS URL and a port between 1024 and 65535",
+        ));
+    }
+    if url.scheme() == "http" {
+        let host = url.host_str().unwrap().trim_matches(['[', ']']);
+        let private = host == "localhost"
+            || host.parse::<IpAddr>().is_ok_and(is_private_http_ip);
+        if !private {
+            return Err(io::Error::other("Public remote addresses require HTTPS"));
         }
-        if url.scheme() == "http" {
-            let host = url.host_str().unwrap().trim_matches(['[', ']']);
-            let private = host == "localhost"
-                || host.parse::<IpAddr>().is_ok_and(|ip| match ip {
-                    IpAddr::V4(ip) => {
-                        ip.is_loopback()
-                            || ip.is_private()
-                            || ip.is_link_local()
-                            || ((u32::from(ip) & 0xffc00000) == 0x64400000)
-                    }
-                    IpAddr::V6(ip) => {
-                        ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-                    }
-                });
-            if !private {
-                return Err(io::Error::other("Public remote addresses require HTTPS"));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+#[cfg(unix)]
+fn is_virtual_local_interface(name: &str) -> bool {
+    const IGNORED_PREFIXES: &[&str] = &[
+        "lo",
+        "docker",
+        "br-",
+        "bridge",
+        "veth",
+        "virbr",
+        "cvd-",
+        "cni",
+        "flannel",
+        "cali",
+        "kube",
+        "podman",
+        "lxc",
+        "lxd",
+        "vboxnet",
+        "vmnet",
+        "anpi",
+        "awdl",
+        "llw",
+    ];
+    IGNORED_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Detect local private LAN and CGNAT/VPN (e.g. Tailscale 100.64.0.0/10) IPv4 URLs
+/// for the given port, ordered with the primary outbound route first, then private LAN
+/// addresses, then CGNAT/VPN addresses.
+pub fn detect_lan_urls(port: u16) -> Vec<String> {
+    let mut lan = Vec::<Ipv4Addr>::new();
+    let mut cgnat = Vec::<Ipv4Addr>::new();
+    let push_v4 = |ip: Ipv4Addr, lan: &mut Vec<Ipv4Addr>, cgnat: &mut Vec<Ipv4Addr>| {
+        if ip.is_unspecified() || ip.is_loopback() || ip.is_link_local() {
+            return;
+        }
+        if ip.is_private() {
+            if !lan.contains(&ip) {
+                lan.push(ip);
+            }
+        } else if is_cgnat_v4(ip) && !cgnat.contains(&ip) {
+            cgnat.push(ip);
+        }
+    };
+
+    // Probe primary outbound route and CGNAT/Tailscale route first so the preferred IP comes first.
+    for probe in ["192.0.2.1:9", "100.64.0.1:9"] {
+        if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if socket.connect(probe).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(addr)) = socket.local_addr() {
+                    push_v4(*addr.ip(), &mut lan, &mut cgnat);
+                }
             }
         }
-        Ok(url.origin().ascii_serialization())
+    }
+
+    #[cfg(unix)]
+    {
+        let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: `getifaddrs` initializes `addrs` on success and is paired with `freeifaddrs`.
+        if unsafe { libc::getifaddrs(&mut addrs) } == 0 {
+            let mut cur = addrs;
+            while !cur.is_null() {
+                // SAFETY: `cur` is a valid node in the linked list returned by `getifaddrs`.
+                let ifa = unsafe { &*cur };
+                let flags = ifa.ifa_flags as i32;
+                let active = (flags & libc::IFF_UP) != 0 && (flags & libc::IFF_RUNNING) != 0;
+                let name = if !ifa.ifa_name.is_null() {
+                    // SAFETY: `ifa_name` is a NUL-terminated C string from `getifaddrs`.
+                    unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
+                        .to_str()
+                        .unwrap_or("")
+                } else {
+                    ""
+                };
+                if active && !ifa.ifa_addr.is_null() && !is_virtual_local_interface(name) {
+                    // SAFETY: `ifa_addr` is non-null; check family before reading `sockaddr_in`.
+                    let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
+                    if family == libc::AF_INET {
+                        // SAFETY: `sa_family == AF_INET` guarantees `sockaddr_in` layout.
+                        let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                        let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                        push_v4(ip, &mut lan, &mut cgnat);
+                    }
+                }
+                cur = ifa.ifa_next;
+            }
+            // SAFETY: `addrs` was allocated by `getifaddrs`.
+            unsafe { libc::freeifaddrs(addrs) };
+        }
+    }
+
+    lan.into_iter()
+        .chain(cgnat)
+        .map(|ip| format!("http://{ip}:{port}"))
+        .collect()
+}
+
+impl Settings {
+    pub fn origins(&self) -> io::Result<Vec<String>> {
+        let mut out = vec![parse_allowed_origin(&self.public_url, self.port)?];
+        for raw in &self.extra_public_urls {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parsed = parse_allowed_origin(trimmed, self.port)?;
+            if !out.contains(&parsed) {
+                out.push(parsed);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -161,8 +281,8 @@ pub(crate) struct Service {
     pub controller: Arc<dyn CaptureController>,
     pub events: Arc<events::Events>,
     pub settings: Settings,
-    pub origin: String,
-    pub host: String,
+    pub origins: Vec<String>,
+    pub hosts: Vec<String>,
     pub cookie: String,
     pub authorization: Mutex<auth::Authorization>,
     pub jobs: Mutex<Vec<CaptureJob>>,
@@ -173,6 +293,14 @@ pub(crate) struct Service {
     pub polls: Arc<Semaphore>,
     pub directory: PathBuf,
     pub assets: Assets,
+}
+
+impl Service {
+    fn matched_origin(&self, request: &Request) -> Option<&str> {
+        let host = request.headers().get(header::HOST)?.to_str().ok()?;
+        let idx = self.hosts.iter().position(|h| h == host)?;
+        self.origins.get(idx).map(String::as_str)
+    }
 }
 
 pub struct RemoteServer {
@@ -190,7 +318,11 @@ impl RemoteServer {
         directory: PathBuf,
         assets: Assets,
     ) -> io::Result<Self> {
-        let origin = settings.origin()?;
+        let origins = settings.origins()?;
+        let hosts: Vec<String> = origins
+            .iter()
+            .map(|origin| origin.split_once("://").unwrap().1.to_string())
+            .collect();
         if assets("/web.html").is_none() {
             return Err(io::Error::other(
                 "Remote frontend assets are missing; build the frontend first",
@@ -212,8 +344,8 @@ impl RemoteServer {
             controller,
             events,
             settings,
-            host: origin.split_once("://").unwrap().1.into(),
-            origin,
+            hosts,
+            origins,
             cookie: format!("sigpilot_remote_{}", uuid::Uuid::new_v4().simple()),
             authorization: Mutex::new(auth::Authorization::new(code.as_deref())),
             jobs: Mutex::new(vec![]),
@@ -311,16 +443,18 @@ fn request_client(s: &Service, request: &Request, auth: &mut auth::Authorization
 }
 
 async fn trusted(State(s): State<Arc<Service>>, r: Request, next: Next) -> Response {
-    if r.headers().get(header::HOST).and_then(|h| h.to_str().ok()) != Some(s.host.as_str())
-        || r.headers()
-            .get(header::ORIGIN)
-            .is_some_and(|h| h.to_str().ok() != Some(s.origin.as_str()))
+    let Some(expected_origin) = s.matched_origin(&r) else {
+        return failure(StatusCode::FORBIDDEN, "Untrusted remote origin or host");
+    };
+    if r.headers()
+        .get(header::ORIGIN)
+        .is_some_and(|h| h.to_str().ok() != Some(expected_origin))
         || (r.method() != axum::http::Method::GET
             && (r
                 .headers()
                 .get(header::ORIGIN)
                 .and_then(|h| h.to_str().ok())
-                != Some(s.origin.as_str())
+                != Some(expected_origin)
                 || r.headers()
                     .get("x-sigpilot-remote")
                     .and_then(|h| h.to_str().ok())
@@ -347,8 +481,11 @@ struct Login {
     name: String,
 }
 async fn login(State(s): State<Arc<Service>>, request: Request) -> Response {
+    let is_https = s
+        .matched_origin(&request)
+        .is_some_and(|origin| origin.starts_with("https:"));
     if s.settings.share_mode != ShareMode::Protected {
-        return admission_response(&s, Err(auth::LoginError::Unavailable));
+        return admission_response(&s, is_https, Err(auth::LoginError::Unavailable));
     }
     if let Some(client) = request_client(&s, &request, &mut s.authorization.lock().unwrap()) {
         return connection_response(&s, Some(client));
@@ -366,30 +503,33 @@ async fn login(State(s): State<Arc<Service>>, request: Request) -> Response {
         );
     }
     let grant = s.authorization.lock().unwrap().login(&v.code, &v.name);
-    admission_response(&s, grant)
+    admission_response(&s, is_https, grant)
 }
 
 async fn connect_public(State(s): State<Arc<Service>>, request: Request) -> Response {
+    let is_https = s
+        .matched_origin(&request)
+        .is_some_and(|origin| origin.starts_with("https:"));
     let mut auth = s.authorization.lock().unwrap();
     if auth.is_public() {
         if let Some(client) = request_client(&s, &request, &mut auth) {
             return connection_response(&s, Some(client));
         }
     }
-    admission_response(&s, auth.connect_public())
+    admission_response(&s, is_https, auth.connect_public())
 }
 
-fn admission_response(s: &Service, grant: Result<(String, auth::Client), auth::LoginError>) -> Response {
+fn admission_response(
+    s: &Service,
+    is_https: bool,
+    grant: Result<(String, auth::Client), auth::LoginError>,
+) -> Response {
     match grant {
         Ok((token, client)) => {
             let cookie = format!(
                 "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800{}",
                 s.cookie,
-                if s.origin.starts_with("https:") {
-                    "; Secure"
-                } else {
-                    ""
-                }
+                if is_https { "; Secure" } else { "" }
             );
             let mut r = connection_response(s, Some(client));
             r.headers_mut()
@@ -503,7 +643,7 @@ mod tests {
                     public_url: url.into(),
                     ..Default::default()
                 }
-                .origin()
+                .origins()
                 .is_ok(),
                 "{url}"
             );
@@ -520,10 +660,38 @@ mod tests {
                     public_url: url.into(),
                     ..Default::default()
                 }
-                .origin()
+                .origins()
                 .is_err(),
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn extra_public_urls_are_deduplicated_and_validated() {
+        let settings = Settings {
+            public_url: "http://10.2.2.180:10532".into(),
+            extra_public_urls: vec![
+                "http://100.126.149.112:10532".into(),
+                "http://10.2.2.180:10532/".into(),
+                "  ".into(),
+                "http://127.0.0.1:10532".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            settings.origins().unwrap(),
+            vec![
+                "http://10.2.2.180:10532",
+                "http://100.126.149.112:10532",
+                "http://127.0.0.1:10532",
+            ]
+        );
+        let bad = Settings {
+            public_url: "http://10.2.2.180:10532".into(),
+            extra_public_urls: vec!["http://8.8.8.8:10532".into()],
+            ..Default::default()
+        };
+        assert!(bad.origins().is_err());
     }
 }

@@ -11,8 +11,16 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sigpilot-analysis = { path = "../sigpilot-analysis" }
 sigpilot-core = { path = "../sigpilot-core" }
 sigpilot-file = { path = "../sigpilot-file" }
+sigpilot-graph = { path = "../sigpilot-graph" }
+sigpilot-remote = { path = "../sigpilot-remote" }
+sigpilot-workbench = { path = "../sigpilot-workbench" }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "signal", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

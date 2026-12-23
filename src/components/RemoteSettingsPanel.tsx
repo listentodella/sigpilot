@@ -46,6 +46,15 @@ export function RemoteSettingsPanel() {
       clearInterval(timer);
     };
   }, [desktop]);
+  const replaceUrlPort = (raw: string, port: number) => {
+    try {
+      const parsed = new URL(raw);
+      parsed.port = String(port);
+      return parsed.origin;
+    } catch {
+      return raw;
+    }
+  };
   const change = (patch: Partial<RemoteSettings>) =>
     setDraft((old) => (old ? { ...old, ...patch } : old));
   async function apply(enabled: boolean) {
@@ -54,7 +63,13 @@ export function RemoteSettingsPanel() {
     setError("");
     setCopied("");
     try {
-      const status = await configureRemote(enabled, draft);
+      const normalized: RemoteSettings = {
+        ...draft,
+        extra_public_urls: (draft.extra_public_urls ?? [])
+          .map((item) => item.trim())
+          .filter(Boolean),
+      };
+      const status = await configureRemote(enabled, normalized);
       setDraft(status.settings);
       setSetup(await readRemoteSetup());
     } catch (e) {
@@ -109,14 +124,18 @@ export function RemoteSettingsPanel() {
                 type="checkbox"
                 checked={draft.listen_on_lan}
                 disabled={busy}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  const detected = (setup?.suggested_lan_urls ?? (setup?.suggested_lan_url ? [setup.suggested_lan_url] : []))
+                    .map((url) => replaceUrlPort(url, draft.port));
                   change({
-                    listen_on_lan: e.target.checked,
-                    public_url: e.target.checked
-                      ? (setup?.suggested_lan_url ?? draft.public_url)
+                    listen_on_lan: checked,
+                    public_url: checked
+                      ? (detected[0] ?? draft.public_url)
                       : `http://127.0.0.1:${draft.port}`,
-                  })
-                }
+                    extra_public_urls: checked ? detected.slice(1) : [],
+                  });
+                }}
               />
               <span>
                 {t("lan")}
@@ -133,6 +152,25 @@ export function RemoteSettingsPanel() {
               />
             </label>
             <p className="mcpHint">{t("urlHint")}</p>
+            {draft.listen_on_lan && (
+              <>
+                <label className="mcpFieldLabel">
+                  {t("extraUrls")}
+                  <textarea
+                    className="remoteSettingInput"
+                    rows={2}
+                    value={(draft.extra_public_urls ?? []).join("\n")}
+                    disabled={busy}
+                    onChange={(e) =>
+                      change({
+                        extra_public_urls: e.target.value.split(/\r?\n/),
+                      })
+                    }
+                  />
+                </label>
+                <p className="mcpHint">{t("extraUrlsHint")}</p>
+              </>
+            )}
             <label className="mcpPort">
               {t("port")}
               <input
@@ -143,15 +181,13 @@ export function RemoteSettingsPanel() {
                 disabled={busy}
                 onChange={(e) => {
                   const port = Number(e.target.value);
-                  let url = draft.public_url;
-                  try {
-                    const parsed = new URL(url);
-                    parsed.port = String(port);
-                    url = parsed.origin;
-                  } catch {
-                    /* Edited URL */
-                  }
-                  change({ port, public_url: url });
+                  change({
+                    port,
+                    public_url: replaceUrlPort(draft.public_url, port),
+                    extra_public_urls: (draft.extra_public_urls ?? []).map((item) =>
+                      item.trim() ? replaceUrlPort(item.trim(), port) : item,
+                    ),
+                  });
                 }}
               />
             </label>
@@ -248,21 +284,29 @@ export function RemoteSettingsPanel() {
             <p className="mcpHint">{t(connectHint)}</p>
             {setup?.status.enabled && (
               <>
-                <div className="mcpEndpoint">
-                  <code>{setup.status.settings.public_url}</code>
-                  <button
-                    onClick={() =>
-                      void copy(setup.status.settings.public_url, "url")
-                    }
-                    aria-label={t("copyUrl")}
-                  >
-                    {copied === "url" ? (
-                      <Check size={13} />
-                    ) : (
-                      <Copy size={13} />
-                    )}
-                  </button>
-                </div>
+                {[
+                  setup.status.settings.public_url,
+                  ...(setup.status.settings.extra_public_urls ?? []),
+                ]
+                  .filter((url, index, list) => Boolean(url) && list.indexOf(url) === index)
+                  .map((endpoint, index) => {
+                    const copyKey = `url-${index}`;
+                    return (
+                      <div className="mcpEndpoint" key={endpoint}>
+                        <code>{endpoint}</code>
+                        <button
+                          onClick={() => void copy(endpoint, copyKey)}
+                          aria-label={t("copyUrl")}
+                        >
+                          {copied === copyKey ? (
+                            <Check size={13} />
+                          ) : (
+                            <Copy size={13} />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
                 {accessCode && (
                   <>
                     <label className="mcpFieldLabel">{t("code")}</label>
