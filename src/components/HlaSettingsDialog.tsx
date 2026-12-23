@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { BookOpen, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { inspectHlaExtension, cancelHlaDecodes } from "../lib/api";
 import { hlaUpstreamAnalyzers, hlaUpstreamChannel, validateHlaAnalyzer } from "../lib/analyzers";
 import type { UiAnalyzerInstance } from "../lib/analyzers";
+import { HlaReferenceModal } from "./HlaReferenceModal";
 
 export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
   analyzer: UiAnalyzerInstance;
@@ -10,10 +12,12 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
   onCancel: () => void;
   onSave: (analyzer: UiAnalyzerInstance) => void;
 }) {
+  const { t: extT } = useTranslation("extensions");
   const [draft, setDraft] = useState(analyzer);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inspection, setInspection] = useState(0);
+  const [referenceOpen, setReferenceOpen] = useState(false);
   const hla = draft.hla!;
   const sources = hlaUpstreamAnalyzers(analyzers, draft.id);
   const validation = validateHlaAnalyzer(draft, analyzers);
@@ -63,7 +67,7 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
             setDraft((current) => ({ ...current, channel: source ? hlaUpstreamChannel(source) : current.channel,
               hla: { ...current.hla!, upstreamId: event.target.value } }));
           }}>
-            <option value="">Select Saleae Native UART / I2C / I3C / SPI</option>
+            <option value="">Select UART / I2C / I3C / SPI Analyzer</option>
             {sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
           </select></span>
         </label>
@@ -81,6 +85,12 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
         </span></label>)}
         {validation && <p role="alert">{validation}</p>}
         <p className="analyzerDialogNote">The input is decoded over the full capture so state is preserved while browsing. Local Python extensions execute with your user permissions; only install extensions you trust. Browser preview cannot execute Python.</p>
+        <div className="hlaDialogGuideBar">
+          <button className="hlaDialogGuideButton" type="button" onClick={() => setReferenceOpen(true)}>
+            <BookOpen size={12} />
+            <span>{extT("hlaRefTitle")}</span>
+          </button>
+        </div>
       </div>
       <footer className="analyzerDialogFooter">
         <button className="analyzerDialogButton" type="button" onClick={() => void cancelHlaDecodes().catch((reason) => setError(String(reason)))}>Stop HLA</button>
@@ -91,5 +101,6 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
         }}>Save</button></div>
       </footer>
     </section>
+    {referenceOpen && <HlaReferenceModal initialTab="preview" onClose={() => setReferenceOpen(false)} />}
   </div>;
 }

@@ -19,6 +19,8 @@ import re
 from fractions import Fraction
 from saleae.analyzers import AnalyzerFrame, HighLevelAnalyzer, configured_instance, settings_for
 from saleae.data import GraphTime
+import sigpilot.analyzers  # noqa: F401 - preload host namespace ahead of extension modules
+import sigpilot.data  # noqa: F401
 
 U64 = 2**64 - 1
 I64_MIN, I64_MAX = -(2**63), 2**63 - 1

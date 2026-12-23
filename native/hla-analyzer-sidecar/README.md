@@ -1,7 +1,6 @@
 # Native HLA Python host
 
-Original stdlib-only implementation of a limited public `saleae.analyzers` /
-`saleae.data` compatibility interface. No proprietary source was copied.
+Original stdlib-only Python HLA host providing the native **`sigpilot.analyzers` / `sigpilot.data`** SDK (plus full backward compatibility for the public `saleae.analyzers` / `saleae.data` interface). No proprietary source was copied.
 Requires CPython 3.9+ (benchmark uses POSIX `wait4`). Launch:
 
 ```sh
@@ -67,18 +66,21 @@ on inspect/start. Missing referenced fields are errors. Null renders empty,
 bools lowercase, other values via Python str. No HTML escaping is performed.
 Only absent formats fall back to the frame type; an empty format stays empty.
 
-## SigPilot rich presentation extensions (Saleae-compatible)
+## SigPilot native SDK & rich presentation extensions
 
-All rich presentation fields are strictly optional and ignored by Saleae Logic 2,
-so one extension file runs identically in both environments while unlocking
-structured cards in SigPilot's hover popover, pinned card and right-hand detail
-panel:
+New extensions can import directly from `sigpilot.analyzers` (which re-exports
+all core classes identically to `saleae.analyzers`, plus `Severity`,
+`callout(tone, body)`, `markdown_table(headers, rows, alignments=None)`,
+`code_block(content, language="hex")`, and `hex_dump(payload, width=8)`).
+Existing `saleae.analyzers` extensions continue to load unchanged, and all rich
+presentation keys are optional so dual-compatible extensions still run in
+Saleae Logic 2:
 
 - `result_types[type]["detail_markdown"]`: optional Safe Markdown template using
   the same `{{type}}` / `{{data.field}}` syntax as `format`.
 - `result_types[type]["severity"]`: optional default severity level
-  (`"info"`, `"success"`, `"warning"`, `"error"`). Propagates to waveform pills
-  and MultiBubble clusters (`error > warning > success > info`).
+  (`Severity.INFO`, `Severity.SUCCESS`, `Severity.WARNING`, `Severity.ERROR`).
+  Propagates to waveform pills and MultiBubble clusters (`error > warning > success > info`).
 - Per-frame dynamic overrides in `frame.data`:
   - `_markdown` (or `_detail_markdown`): overrides `detail_markdown` for that frame.
   - `_severity`: overrides `severity` for that frame.

@@ -169,6 +169,7 @@ fi
 mkdir -p "$RESOURCE_DIR/hla-analyzer-sidecar"
 copy_file "$ROOT_DIR/native/hla-analyzer-sidecar/main.py" "$RESOURCE_DIR/hla-analyzer-sidecar/main.py"
 copy_directory "$ROOT_DIR/native/hla-analyzer-sidecar/saleae" "$RESOURCE_DIR/hla-analyzer-sidecar/saleae"
+copy_directory "$ROOT_DIR/native/hla-analyzer-sidecar/sigpilot" "$RESOURCE_DIR/hla-analyzer-sidecar/sigpilot"
 find "$RESOURCE_DIR/hla-analyzer-sidecar" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$RESOURCE_DIR/hla-analyzer-sidecar" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 "$PYTHON_BIN" "$ROOT_DIR/scripts/package-python-runtime.py" "$RESOURCE_DIR" "${sigrok_build_dir:?Sigrok build is required for a matching shared Python runtime}"

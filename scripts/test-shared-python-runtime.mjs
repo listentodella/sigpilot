@@ -19,6 +19,7 @@ try {
       "saleae-analyzer-sidecar/runtime/module", `sigrok-analyzer-sidecar/sigpilot-sigrok-sidecar${exe}`,
       "sigrok-analyzer-sidecar/decoders/c_decoders/module", "sigrok-analyzer-sidecar/decoders/python_decoders/module",
       "hla-analyzer-sidecar/saleae/data.py", "hla-analyzer-sidecar/saleae/__init__.py",
+      "hla-analyzer-sidecar/sigpilot/analyzers.py", "hla-analyzer-sidecar/sigpilot/data.py", "hla-analyzer-sidecar/sigpilot/__init__.py",
       `python-runtime/bin/${windows ? "python.exe" : "python3"}`, "hla-analyzer-sidecar/main.py", "hla-analyzer-sidecar/saleae/analyzers.py",
       "python-runtime/lib/python3.13/encodings/__init__.py", `python-runtime/${windows ? "bin/python313.dll" : "lib/libpython3.13.so"}`]) file(root, path);
     file(root, "python-runtime/runtime.json", JSON.stringify({ implementation: "cpython", version: "3.13.0",

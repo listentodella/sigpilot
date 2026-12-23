@@ -1,19 +1,21 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  BookOpen,
   ChevronRight,
   CircleHelp,
   ExternalLink,
   FolderOpen,
   MoreVertical,
-  Plus,
   RefreshCw,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createExtensionTemplate, readExtensionPackage } from "../lib/api";
+import { buildHlaAiPrompt, HLA_SHOWCASE_DIR_PATH } from "../lib/hlaShowcase";
 import {
   extensionFeatureLabel,
   extensionRecordFromPackage,
@@ -22,6 +24,8 @@ import {
   UiExtensionManifest,
   UiExtensionRecord,
 } from "../lib/extensions";
+import { HlaReferenceModal, type HlaReferenceTab } from "./HlaReferenceModal";
+import { SafeMarkdownView } from "./SafeMarkdownView";
 
 interface ExtensionsPanelProps {
   busy: boolean;
@@ -30,16 +34,17 @@ interface ExtensionsPanelProps {
   onNotify: (message: string) => void;
 }
 
-const EXTENSION_DOCS_URL = "https://support.saleae.com/extensions";
-const MARKETPLACE_TERMS_URL = "https://www.saleae.com/terms";
-const PUBLISH_URL = "https://marketplace.saleae.com/publish";
+const SIGPILOT_HLA_DOCS_URL =
+  "https://github.com/listentodella/sigpilot/blob/main/docs/hla-authoring-guide.md";
+const SIGPILOT_ISSUES_URL = "https://github.com/listentodella/sigpilot/issues";
 
 export function ExtensionsPanel({ busy, extensions, onChange, onNotify }: ExtensionsPanelProps) {
-  const { t } = useTranslation("extensions");
+  const { t, i18n } = useTranslation("extensions");
   const [searchQuery, setSearchQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [referenceTab, setReferenceTab] = useState<HlaReferenceTab | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -195,6 +200,18 @@ export function ExtensionsPanel({ busy, extensions, onChange, onNotify }: Extens
     onNotify(t("marketplaceChecked"));
   }
 
+  function copyHlaAiPrompt() {
+    const prompt = buildHlaAiPrompt(i18n.language || "en");
+    void navigator.clipboard
+      ?.writeText(prompt)
+      .then(() => {
+        onNotify(t("hlaRefCopiedToast"));
+      })
+      .catch(() => {
+        setReferenceTab("ai");
+      });
+  }
+
   return (
     <div className="extensionsSidebar">
       <header className="extensionsHeader">
@@ -226,24 +243,32 @@ export function ExtensionsPanel({ busy, extensions, onChange, onNotify }: Extens
               <button disabled={busy || loadingFile} onClick={loadExistingExtension} type="button">
                 Load Existing Extension...
               </button>
-              <button disabled={busy} onClick={() => openExternal(PUBLISH_URL)} type="button">
-                Publish Extension
+              <button onClick={() => { setMenuOpen(false); setReferenceTab("preview"); }} type="button">
+                {t("hlaRefTitle")}
+              </button>
+              <button onClick={() => { setMenuOpen(false); openExternal(SIGPILOT_HLA_DOCS_URL); }} type="button">
+                SigPilot HLA Docs
               </button>
               <button disabled={busy} onClick={refreshMarketplace} type="button">
                 Check for Updates
-              </button>
-              <button onClick={() => openExternal(MARKETPLACE_TERMS_URL)} type="button">
-                Marketplace Terms
               </button>
             </div>
           )}
         </div>
         {helpOpen && (
           <div className="extensionsHelpPopover">
-            Extensions are community-written Python modules for High-Level Analyzers and digital or analog
-            measurements.
-            <button onClick={() => openExternal(EXTENSION_DOCS_URL)} type="button">
-              Learn More <ExternalLink size={11} />
+            {t("hlaRefCardDesc")}
+            <button
+              onClick={() => {
+                setHelpOpen(false);
+                setReferenceTab("preview");
+              }}
+              type="button"
+            >
+              {t("hlaRefOpenShowcase")} <BookOpen size={11} />
+            </button>
+            <button onClick={() => openExternal(SIGPILOT_HLA_DOCS_URL)} type="button">
+              SigPilot Docs <ExternalLink size={11} />
             </button>
           </div>
         )}
@@ -292,7 +317,16 @@ export function ExtensionsPanel({ busy, extensions, onChange, onNotify }: Extens
         )}
 
         {(filtered.length === 0 || !searchQuery.trim()) && (
-          <CreateExtensionCard onCreate={() => setCreateOpen(true)} />
+          <>
+            <HlaShowcaseTipCard
+              onCopyAiPrompt={copyHlaAiPrompt}
+              onOpenShowcase={() => setReferenceTab("preview")}
+            />
+            <CreateExtensionCard
+              onCreate={() => setCreateOpen(true)}
+              onOpenShowcase={() => setReferenceTab("preview")}
+            />
+          </>
         )}
       </div>
 
@@ -312,7 +346,15 @@ export function ExtensionsPanel({ busy, extensions, onChange, onNotify }: Extens
             setCreateOpen(false);
           }}
           onNotify={onNotify}
+          onOpenShowcase={() => {
+            setCreateOpen(false);
+            setReferenceTab("preview");
+          }}
         />
+      )}
+
+      {referenceTab && (
+        <HlaReferenceModal initialTab={referenceTab} onClose={() => setReferenceTab(null)} />
       )}
 
       {selectedExtension &&
@@ -444,7 +486,43 @@ function ExtensionListItem({
   );
 }
 
-function CreateExtensionCard({ onCreate }: { onCreate: () => void }) {
+function HlaShowcaseTipCard({
+  onCopyAiPrompt,
+  onOpenShowcase,
+}: {
+  onCopyAiPrompt: () => void;
+  onOpenShowcase: () => void;
+}) {
+  const { t } = useTranslation("extensions");
+  return (
+    <div className="hlaShowcaseTipCard">
+      <div className="hlaShowcaseTipHeader">
+        <BookOpen size={14} />
+        <strong>{t("hlaRefCardTitle")}</strong>
+      </div>
+      <p>{t("hlaRefCardDesc")}</p>
+      <code className="hlaShowcaseTipPath">{HLA_SHOWCASE_DIR_PATH}</code>
+      <div className="hlaShowcaseTipActions">
+        <button className="hlaShowcaseTipPrimary" onClick={onOpenShowcase} type="button">
+          <BookOpen size={12} />
+          <span>{t("hlaRefOpenShowcase")}</span>
+        </button>
+        <button onClick={onCopyAiPrompt} type="button">
+          <Sparkles size={12} />
+          <span>{t("hlaRefCopyAiPrompt")}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CreateExtensionCard({
+  onCreate,
+  onOpenShowcase,
+}: {
+  onCreate: () => void;
+  onOpenShowcase: () => void;
+}) {
   const { t } = useTranslation("extensions");
   return (
     <div className="createExtensionCard">
@@ -455,11 +533,13 @@ function CreateExtensionCard({ onCreate }: { onCreate: () => void }) {
       </div>
       <strong>{t("createYourOwn")}</strong>
       <p>
-        Visit the{" "}
-        <button onClick={() => openExternal(EXTENSION_DOCS_URL)} type="button">
-          documentation page
+        <button onClick={onOpenShowcase} type="button">
+          {t("hlaRefOpenShowcase")}
         </button>{" "}
-        to learn more
+        ·{" "}
+        <button onClick={() => openExternal(SIGPILOT_HLA_DOCS_URL)} type="button">
+          SigPilot Docs
+        </button>
       </p>
       <button className="createExtensionButton" onClick={onCreate} type="button">
         Create Extension
@@ -472,10 +552,12 @@ function CreateExtensionDialog({
   onClose,
   onCreated,
   onNotify,
+  onOpenShowcase,
 }: {
   onClose: () => void;
   onCreated: (extension: UiExtensionRecord) => void;
   onNotify: (message: string) => void;
+  onOpenShowcase: () => void;
 }) {
   const { t } = useTranslation("extensions");
   const [type, setType] = useState<UiExtensionFeatureType>("HighLevelAnalyzer");
@@ -554,9 +636,14 @@ function CreateExtensionDialog({
               Save As...
             </button>
           </div>
-          <button className="extensionDocsLink" onClick={() => openExternal(EXTENSION_DOCS_URL)} type="button">
-            Documentation and Examples
-          </button>
+          <div className="extensionDocsLinkRow">
+            <button className="extensionDocsLink" onClick={onOpenShowcase} type="button">
+              {t("hlaRefTitle")}
+            </button>
+            <button className="extensionDocsLink" onClick={() => openExternal(SIGPILOT_HLA_DOCS_URL)} type="button">
+              SigPilot HLA Docs
+            </button>
+          </div>
         </div>
       </section>
     </div>,
@@ -612,8 +699,8 @@ function ExtensionDetail({
             Repository
           </button>
         )}
-        <button className="extensionDetailLink" onClick={() => openExternal("https://www.saleae.com/contact")} type="button">
-          Report
+        <button className="extensionDetailLink" onClick={() => openExternal(SIGPILOT_ISSUES_URL)} type="button">
+          Report Issue
         </button>
       </aside>
       <article className="extensionReadme">
@@ -632,13 +719,7 @@ function ReadmeContent({ extension }: { extension: UiExtensionRecord }) {
   if (!readme) return <p>readme.md missing from extension</p>;
   return (
     <>
-      {readme.split(/\r?\n/).map((line, index) => {
-        if (line.startsWith("## ")) return <h2 key={index}>{line.slice(3)}</h2>;
-        if (line.startsWith("# ")) return <h1 key={index}>{line.slice(2)}</h1>;
-        if (/^\d+\.\s/.test(line)) return <p className="extensionReadmeList" key={index}>{line}</p>;
-        if (!line.trim()) return <div className="extensionReadmeSpacer" key={index} />;
-        return <p key={index}>{line}</p>;
-      })}
+      <SafeMarkdownView markdown={readme} />
       <h3>{t("includedFeatures")}</h3>
       {Object.entries(extension.manifest.extensions).length === 0 ? (
         <p>No feature metadata is available until this marketplace extension is installed.</p>

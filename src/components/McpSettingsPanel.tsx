@@ -1,14 +1,16 @@
-import { Check, Copy, ExternalLink, PlugZap, ShieldCheck, Terminal } from "lucide-react";
+import { BookOpen, Check, Copy, ExternalLink, PlugZap, ShieldCheck, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { isTauriRuntime } from "../lib/api";
+import { buildHlaAiPrompt, HLA_SHOWCASE_DIR_PATH } from "../lib/hlaShowcase";
 import { checkMcpConnection, configureMcp, openMcpClient, readMcpSetupInfo, readMcpAuthorization, decideMcpAuthorization, revokeMcpAuthorization, type McpAuthorizationStatus, type McpSetupInfo, type McpConnectionCheck } from "../lib/workbench";
+import { HlaReferenceModal } from "./HlaReferenceModal";
 
 const clients: Record<string, string> = { codex: "Codex", claude_code: "Claude Code", cursor: "Cursor", generic: "MCP" };
 
 export function McpSettingsPanel() {
-  const { t } = useTranslation("advanced");
+  const { t, i18n } = useTranslation("advanced");
   const [setup, setSetup] = useState<McpSetupInfo | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [canCapture, setCanCapture] = useState(false);
@@ -20,6 +22,7 @@ export function McpSettingsPanel() {
   const [check, setCheck] = useState<McpConnectionCheck | null>(null);
   const [authorization,setAuthorization]=useState<McpAuthorizationStatus>({pending:[],clients:[]});
   const [port,setPort]=useState("");
+  const [hlaRefOpen, setHlaRefOpen] = useState(false);
   const desktop = isTauriRuntime();
   const config = setup?.configurations.find((c) => c.id === client);
   const ready = Boolean(desktop && setup?.supported && setup.status.enabled);
@@ -146,6 +149,19 @@ export function McpSettingsPanel() {
       <button type="button" disabled={!ready || busy} onClick={() => void selfCheck()}><ShieldCheck size={13} />{t(busy ? "mcpWorking" : "mcpCheck")}</button>
       {check && <p role="status" className="mcpCheckSuccess">{t("mcpCheckPassed", { count: check.tool_count })}</p>}
     </section>
+    <section className="mcpSetupCard mcpHlaGuideCard">
+      <h4 className="mcpStepHeading"><Sparkles size={13} />{t("mcpHlaGuideTitle")}</h4>
+      <p className="mcpHint">{t("mcpHlaGuideHint")}</p>
+      <code className="hlaShowcaseTipPath">{HLA_SHOWCASE_DIR_PATH}</code>
+      <div className="mcpHlaGuideActions">
+        <button type="button" className="mcpPrimary" onClick={() => void copy(buildHlaAiPrompt(i18n.language || "en"), "hla-prompt")}>
+          {copyLabel("hla-prompt", "mcpHlaCopyPrompt")}
+        </button>
+        <button type="button" onClick={() => setHlaRefOpen(true)}>
+          <BookOpen size={13} />{t("mcpHlaOpenShowcase")}
+        </button>
+      </div>
+    </section>
     <details className="mcpConnectionDetails"><summary>{t("mcpConnectionDetails")}</summary>
       <p className="mcpHint">{t("mcpCheckMeaning")}</p>
       <label className="mcpPort" htmlFor="mcp-port">{t("mcpPort")}<input id="mcp-port" type="number" min={1024} max={65535} value={port} disabled={busy||!setup?.supported} onChange={e=>setPort(e.target.value)}/></label>
@@ -157,5 +173,6 @@ export function McpSettingsPanel() {
       <p className="mcpHint">{t("mcpLocalOnly")}</p>
     </details>
     {error && <p role="alert" className="mcpError">{error}</p>}
+    {hlaRefOpen && <HlaReferenceModal initialTab="preview" onClose={() => setHlaRefOpen(false)} />}
   </section>;
 }

@@ -1,1 +1,1 @@
-"""Original, dependency-free compatibility namespace for the pxlogic HLA host."""
+"""Original, dependency-free Saleae compatibility namespace for the SigPilot HLA host."""

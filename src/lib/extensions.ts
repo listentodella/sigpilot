@@ -56,7 +56,7 @@ const builtInExtensions: UiExtensionRecord[] = [
     installed: true,
     manifest: {
       apiVersion: "1.0.0",
-      author: "Saleae",
+      author: "SigPilot",
       description: "Measures frequency, period, duty cycle, and pulse widths for digital clocks.",
       extensions: {
         "Clock Statistics": {
@@ -78,7 +78,7 @@ const builtInExtensions: UiExtensionRecord[] = [
     installed: true,
     manifest: {
       apiVersion: "1.0.0",
-      author: "Saleae",
+      author: "SigPilot",
       description: "Provides common voltage statistics for analog captures.",
       extensions: {
         "Voltage Statistics": {
@@ -91,25 +91,6 @@ const builtInExtensions: UiExtensionRecord[] = [
     },
     readme: "# Voltage Statistics\n\nBuilt-in analog measurements for minimum, maximum, average, and RMS voltage.",
     source: "BuiltIn",
-  },
-  {
-    canUpdate: false,
-    enabled: true,
-    id: "marketplace-saleae-measurements-v2",
-    installed: false,
-    manifest: {
-      apiVersion: "1.1.0",
-      author: "shy coder",
-      description: "Saleae built-in V2 Measurements",
-      extensions: {},
-      name: "Saleae Measurements V2",
-      version: "0.0.3",
-    },
-    marketplaceId: 1000,
-    readme:
-      "# Saleae Measurements V2\n\nAn extension package for digital and analog measurements using the Logic 2 extension API.",
-    repository: "https://github.com/saleae/saleae-measurements-v2",
-    source: "Marketplace",
   },
 ];
 

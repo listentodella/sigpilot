@@ -1,0 +1,13 @@
+{
+  "name": "SigPilot Rich Markdown Showcase HLA",
+  "apiVersion": "1.0.0",
+  "author": "SigPilot",
+  "version": "1.0.0",
+  "description": "SigPilot reference High-Level Analyzer showcasing Safe Markdown, semantic severities (info/success/warning/error), GFM tables, hex dumps, callouts, and structured fields via sigpilot.analyzers (with automatic fallback compatibility for Saleae Logic 2).",
+  "extensions": {
+    "Rich Markdown Showcase": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "HighLevelAnalyzer.RichMarkdownShowcaseHla"
+    }
+  }
+}

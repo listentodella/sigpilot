@@ -62,8 +62,8 @@ sigpilot edges /tmp/capture.sigcap --channel 3 --direction falling --limit 30 --
 ```sh
 # Manage local Saleae-compatible Python HLA extensions
 sigpilot hla list --json
-sigpilot hla install /path/to/extension-dir --name qmi8660
-sigpilot hla remove qmi8660
+sigpilot hla install /path/to/extension-dir --name my-hla
+sigpilot hla remove my-hla
 
 # Pure-Rust format conversion
 sigpilot convert /tmp/capture.sigcap /tmp/capture.sal   # Export for Saleae Logic 2
@@ -71,6 +71,14 @@ sigpilot convert /tmp/capture.sigcap /tmp/capture.vcd   # Export for GTKWave
 sigpilot convert /tmp/capture.sigcap /tmp/capture.sr    # Export for PulseView / sigrok
 sigpilot convert /tmp/external.sal   /tmp/imported.sigcap
 ```
+
+### 6. Authoring Custom SigPilot HLAs (Native SDK, Safe Markdown & Severity)
+When writing a custom Python HLA for a chip or protocol, prefer SigPilot's native SDK (`from sigpilot.analyzers import HighLevelAnalyzer, AnalyzerFrame, StringSetting, NumberSetting, ChoicesSetting, Severity, callout, markdown_table, code_block, hex_dump`, pure stdlib only; `saleae.analyzers` remains supported for cross-tool compatibility) and use SigPilot's rich presentation fields:
+- `result_types[type]["format"]`: concise single-line summary (`{{type}}` and `{{data.field}}` dot paths only).
+- `result_types[type]["severity"]` or per-frame `frame.data["_severity"]`: `Severity.INFO` / `SUCCESS` / `WARNING` / `ERROR` (colors waveform pills, MultiBubble clusters by `error > warning > success > info`, floating cards, and detail panel).
+- `result_types[type]["detail_markdown"]` or per-frame `frame.data["_markdown"]`: Safe Markdown rendered without executing raw HTML — supports `#`-`####` headings, `**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, fenced `hex` code blocks, aligned GFM tables, lists, `---`, and callouts (`> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`, `> [!ERROR]`).
+- Non-`_` keys in `frame.data` automatically populate the UI's collapsible structured fields grid; `_`-prefixed keys (`_markdown`, `_severity`, etc.) stay hidden.
+- Full runnable showcase & authoring spec: `examples/hla/rich-markdown-showcase/` and `docs/hla-authoring-guide.md`.
 
 ## Operational Notes
 - **USB permissions (Linux)**: `.deb`/`.rpm` packages and `install-sigpilot-cli.sh` install `/lib/udev/rules.d/70-sigpilot-usb.rules` (or `/etc/udev/rules.d/70-sigpilot-usb.rules`) automatically. On manual installs, run `sudo sigpilot udev install` (covers PXLogic `1a86:5237` & `16c0:05dc`, Saleae `21a9:*` & `0925:3881`, Kingst `77a1:*`).

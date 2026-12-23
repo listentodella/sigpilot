@@ -127,5 +127,9 @@
   "mcpCaptureBusy": "A capture is already running. Stop it or wait for it to finish before starting another.",
   "mcpCaptureFinished": "Agent capture completed.",
   "mcpCaptureVerifyHint": "Ask your agent to capture from the Demo device, then inspect the new tab and returned results.",
-  "mcpCaptureTestPrompt": "Use SigPilot MCP to list devices and read the Demo device capabilities. Start a 10 ms digital capture on D0–D3 at 1 MHz, with an 8 MiB buffer and a 10-second deadline. Poll until it finishes, then return its capture reference, actual sampling rate and sample count, and read the first few edges on D0."
+  "mcpCaptureTestPrompt": "Use SigPilot MCP to list devices and read the Demo device capabilities. Start a 10 ms digital capture on D0–D3 at 1 MHz, with an 8 MiB buffer and a 10-second deadline. Poll until it finishes, then return its capture reference, actual sampling rate and sample count, and read the first few edges on D0.",
+  "mcpHlaGuideTitle": "SigPilot Custom HLA Authoring (for AI Assistants)",
+  "mcpHlaGuideHint": "The repository ships a full-featured reference sample at examples/hla/rich-markdown-showcase (powered by sigpilot.analyzers) demonstrating Safe Markdown, GFM tables, hex code blocks, callouts, semantic severities, and structured fields, while remaining compatible with existing Saleae extensions.",
+  "mcpHlaCopyPrompt": "Copy HLA Spec for AI",
+  "mcpHlaOpenShowcase": "View Showcase"
 }

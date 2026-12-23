@@ -125,5 +125,9 @@
   "mcpCaptureBusy": "当前已有采集在进行。请先停止或等待其完成，再开始新的采集。",
   "mcpCaptureFinished": "助手采集已完成。",
   "mcpCaptureVerifyHint": "让助手使用 Demo 设备发起采集，然后检查新增标签页和返回的结果。",
-  "mcpCaptureTestPrompt": "请使用 SigPilot MCP 列出设备并读取 Demo 设备能力。在 D0–D3 上以 1 MHz 采集 10 ms 数字波形，缓冲区 8 MiB，任务时限 10 秒。轮询至完成后，返回采集引用、实际采样率和样点数，并读取 D0 的前几个边沿。"
+  "mcpCaptureTestPrompt": "请使用 SigPilot MCP 列出设备并读取 Demo 设备能力。在 D0–D3 上以 1 MHz 采集 10 ms 数字波形，缓冲区 8 MiB，任务时限 10 秒。轮询至完成后，返回采集引用、实际采样率和样点数，并读取 D0 的前几个边沿。",
+  "mcpHlaGuideTitle": "SigPilot 自定义 HLA 扩展（供 AI 参考）",
+  "mcpHlaGuideHint": "仓库内置全特性参考用例 examples/hla/rich-markdown-showcase（基于 sigpilot.analyzers），完整展示安全 Markdown、GFM 表格、Hex 代码块、告警块、四级语义颜色与折叠结构化字段，并兼容导入现有 Saleae 扩展。",
+  "mcpHlaCopyPrompt": "复制 HLA 开发规范给 AI",
+  "mcpHlaOpenShowcase": "查看参考用例"
 }

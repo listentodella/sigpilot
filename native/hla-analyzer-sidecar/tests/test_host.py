@@ -311,5 +311,106 @@ class ShimTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rich_specs_for({'bad': {'detail_markdown': '{{{raw}}}'}})
 
+    def test_rich_markdown_showcase_sample_end_to_end(self):
+        showcase_manifest = ROOT / 'examples/hla/rich-markdown-showcase/extension.json'
+        self.assertTrue(showcase_manifest.is_file(), f'missing {showcase_manifest}')
+
+        entry = 'HighLevelAnalyzer.RichMarkdownShowcaseHla'
+        inspect_req = dict(
+            op='inspect',
+            manifest_path=str(showcase_manifest),
+            entry_point=entry,
+            settings={},
+            sample_rate_hz=1_000_000,
+        )
+        code, inspect_res, _ = run([inspect_req, {'op': 'finish'}])
+        self.assertEqual(code, 0, inspect_res)
+        schema = {s['id']: s for s in inspect_res[0]['settings']}
+        self.assertEqual(schema['device_label']['kind'], 'string')
+        self.assertEqual(schema['warn_payload_bytes']['kind'], 'number')
+        self.assertEqual(schema['presentation_mode']['choices'], ['Full Showcase', 'Compact Summary'])
+
+        start_req = dict(
+            op='start',
+            manifest_path=str(showcase_manifest),
+            entry_point=entry,
+            settings={'device_label': 'Sensor Bus', 'warn_payload_bytes': 4, 'presentation_mode': 'Full Showcase'},
+            sample_rate_hz=1_000_000,
+        )
+        # 4 I2C transactions triggering info, success, warning (4B burst), and error (NACK)
+        i2c_frames = [
+            # Tx 1 -> bus_info (static template + NOTE callout)
+            frame('start', 10, 12),
+            frame('address', 12, 20, {'address': encode_value(bytes([0x6A])), 'read': encode_value(False), 'ack': encode_value(True)}),
+            frame('data', 20, 30, {'data': encode_value(bytes([0x12])), 'ack': encode_value(True)}),
+            frame('stop', 30, 32),
+            # Tx 2 -> bus_ok (static template + GFM table + TIP callout)
+            frame('start', 40, 42),
+            frame('address', 42, 50, {'address': encode_value(bytes([0x6A])), 'read': encode_value(True), 'ack': encode_value(True)}),
+            frame('data', 50, 60, {'data': encode_value(bytes([0x05])), 'ack': encode_value(True)}),
+            frame('stop', 60, 62),
+            # Tx 3 -> bus_warn (4B burst -> dynamic GFM byte table + WARNING callout + hex dump)
+            frame('start', 70, 72),
+            frame('address', 72, 80, {'address': encode_value(bytes([0x6A])), 'read': encode_value(True), 'ack': encode_value(True)}),
+            frame('data', 80, 90, {'data': encode_value(bytes([0x01])), 'ack': encode_value(True)}),
+            frame('data', 90, 100, {'data': encode_value(bytes([0x02])), 'ack': encode_value(True)}),
+            frame('data', 100, 110, {'data': encode_value(bytes([0x03])), 'ack': encode_value(True)}),
+            frame('data', 110, 120, {'data': encode_value(bytes([0x04])), 'ack': encode_value(True)}),
+            frame('stop', 120, 122),
+            # Tx 4 -> bus_error (NACK -> dynamic ERROR callout + hex dump + escaped HTML check)
+            frame('start', 130, 132),
+            frame('address', 132, 140, {'address': encode_value(bytes([0x6B])), 'read': encode_value(False), 'ack': encode_value(False)}),
+            frame('stop', 140, 142),
+        ]
+        code, responses, _ = run([start_req, {'op': 'batch', 'frames': i2c_frames}, {'op': 'finish'}])
+        self.assertEqual(code, 0, responses)
+        out = responses[1]['frames']
+        self.assertEqual([f['type'] for f in out], ['bus_info', 'bus_ok', 'bus_warn', 'bus_error'])
+        self.assertEqual([f.get('severity') for f in out], ['info', 'success', 'warning', 'error'])
+        self.assertIn('> [!NOTE]', out[0]['detail_markdown'])
+        self.assertIn('| :--- | :---: | ---: |', out[1]['detail_markdown'])
+        self.assertIn('> [!TIP]', out[1]['detail_markdown'])
+        self.assertIn('> [!WARNING]', out[2]['detail_markdown'])
+        self.assertIn('```hex', out[2]['detail_markdown'])
+        self.assertIn('> [!ERROR]', out[3]['detail_markdown'])
+        self.assertIn("<script>alert('blocked')</script>", out[3]['detail_markdown'])
+
+    def test_sigpilot_native_sdk_namespace_and_helpers(self):
+        from sigpilot import analyzers as sp_analyzers
+        from sigpilot import data as sp_data
+
+        self.assertIs(sp_analyzers.HighLevelAnalyzer, HighLevelAnalyzer)
+        self.assertIs(sp_analyzers.AnalyzerFrame, AnalyzerFrame)
+        self.assertIs(sp_analyzers.StringSetting, StringSetting)
+        self.assertIs(sp_analyzers.NumberSetting, NumberSetting)
+        self.assertIs(sp_analyzers.ChoicesSetting, ChoicesSetting)
+        self.assertIs(sp_data.GraphTime, GraphTime)
+        self.assertIs(sp_data.GraphTimeDelta, GraphTimeDelta)
+
+        self.assertEqual(
+            (sp_analyzers.Severity.INFO, sp_analyzers.Severity.SUCCESS,
+             sp_analyzers.Severity.WARNING, sp_analyzers.Severity.ERROR),
+            ('info', 'success', 'warning', 'error'),
+        )
+        self.assertEqual(
+            sp_analyzers.callout('warning', 'Line 1\nLine 2'),
+            '> [!WARNING] Line 1\n> Line 2',
+        )
+        with self.assertRaises(ValueError):
+            sp_analyzers.callout('unknown', 'bad')
+
+        table = sp_analyzers.markdown_table(
+            ['Col', 'Val'],
+            [['a|b', 42]],
+            alignments=['left', 'right'],
+        )
+        self.assertEqual(
+            table,
+            '| Col | Val |\n| :--- | ---: |\n| a\\|b | 42 |',
+        )
+        self.assertEqual(sp_analyzers.code_block('01 02', 'hex'), '```hex\n01 02\n```')
+        self.assertIn('0000: 41 42', sp_analyzers.hex_dump(b'AB'))
+        self.assertIn('|AB|', sp_analyzers.hex_dump(b'AB'))
+
 if __name__ == '__main__':
     unittest.main()

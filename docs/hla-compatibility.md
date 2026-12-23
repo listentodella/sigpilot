@@ -38,6 +38,20 @@ SigPilot 支持在不安装 Logic 2 的情况下，运行明确列入支持清�
 
 `result_types` 目前只支持 `{{type}}` 和 `{{data.field}}` 形式的点路径插值。不支持 Handlebars helper、block、comment、triple braces 或任意表达式。
 
+### SigPilot 原生 SDK 与富文本扩展
+
+面向新开发的 SigPilot 扩展，推荐直接导入原生命名空间 **`sigpilot.analyzers`** / **`sigpilot.data`**（与 `saleae.analyzers` / `saleae.data` 共用核心运行时类，同时提供 `Severity`、`callout()`、`markdown_table()`、`code_block()`、`hex_dump()` 等辅助函数）；原有社区 Saleae Logic 2 扩展无需修改即可继续通过 `saleae.analyzers` 加载。
+
+SigPilot 富文本与语义扩展字段：
+
+- `result_types[type]["detail_markdown"]` 与单帧 `frame.data["_markdown"]`（兼容 `_detail_markdown`）：在悬浮预览卡、固定卡片和右侧帧详情中渲染安全 Markdown（标题、粗斜体/删除线、行内代码、围栏代码块、GFM 对齐表格、列表、分割线、`[!NOTE|TIP|WARNING|ERROR|CAUTION]` 告警块；原始 HTML 永不执行）。
+- `result_types[type]["severity"]` 与单帧 `frame.data["_severity"]`：`info` / `success` / `warning` / `error`，同步着色波形胶囊、MultiBubble 聚合气泡（优先级 `error > warning > success > info`）、浮层卡片和右侧详情。
+- `frame.data` 中非 `_` 前缀字段自动进入可折叠的“结构化字段”网格。
+
+完整开发规范与可直接运行的参考样例见：
+- 开发指南与 AI 提示词模板：[docs/hla-authoring-guide.md](./hla-authoring-guide.md)
+- 全特性参考用例：[examples/hla/rich-markdown-showcase/](../examples/hla/rich-markdown-showcase/)
+
 ### 输入与执行
 
 - 首版上游限定为一个 Saleae Native UART、I2C 或 SPI 分析器；

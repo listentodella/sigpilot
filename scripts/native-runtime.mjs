@@ -85,7 +85,9 @@ function requirePayload(root, platform) {
     "sigrok-analyzer-sidecar/decoders/c_decoders", "sigrok-analyzer-sidecar/decoders/python_decoders",
     `python-runtime/bin/${exe ? "python.exe" : "python3"}`, "python-runtime/runtime.json",
     "hla-analyzer-sidecar/main.py", "hla-analyzer-sidecar/saleae/analyzers.py",
-    "hla-analyzer-sidecar/saleae/data.py", "hla-analyzer-sidecar/saleae/__init__.py"]) {
+    "hla-analyzer-sidecar/saleae/data.py", "hla-analyzer-sidecar/saleae/__init__.py",
+    "hla-analyzer-sidecar/sigpilot/analyzers.py", "hla-analyzer-sidecar/sigpilot/data.py",
+    "hla-analyzer-sidecar/sigpilot/__init__.py"]) {
     if (!existsSync(join(root, path))) throw new Error(`Native runtime is missing ${path}`);
   }
   if (existsSync(join(root, "sigrok-analyzer-sidecar/python-runtime"))) throw new Error("Duplicate Sigrok Python runtime");
