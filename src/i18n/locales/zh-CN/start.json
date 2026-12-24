@@ -9,5 +9,8 @@
   "refresh": "刷新",
   "serialNumber": "序列号 {{serial}}",
   "tryDemoDevice": "试用演示 Logic 设备",
-  "usbBusAddress": "USB 总线 {{bus}}，地址 {{address}}"
+  "usbBusAddress": "USB 总线 {{bus}}，地址 {{address}}",
+  "connectRemoteHost": "连接远端主机",
+  "connectRemoteHint": "直连局域网 / VPN 中的 SigPilot 远端主机，与本机设备同窗口协同使用。",
+  "localDevicesHeading": "本机设备"
 }

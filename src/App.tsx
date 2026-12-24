@@ -12,11 +12,13 @@ import {
   Clock3,
   FileDown,
   FolderOpen,
+  Globe,
   GripVertical,
   Maximize2,
   MoreVertical,
   Minus,
   Pencil,
+  PlugZap,
   Plus,
   RefreshCw,
   Languages,
@@ -28,6 +30,7 @@ import {
   Table2,
   Terminal,
   Trash2,
+  Unplug,
   Usb,
   Users,
   X,
@@ -72,6 +75,7 @@ import extensionsIcon from "./assets/saleae/sidebar/extensions.svg";
 import mcpIcon from "./assets/saleae/sidebar/mcp.svg";
 import { McpSettingsPanel } from "./components/McpSettingsPanel";
 import { RemoteSettingsPanel } from "./components/RemoteSettingsPanel";
+import type { ConnectedDesktopRemoteSummary } from "./components/RemoteConnectForm";
 import remoteIcon from "./assets/saleae/sidebar/remote.svg";
 import { FloatingTerminal } from "./components/FloatingTerminal";
 import measurementsIcon from "./assets/saleae/sidebar/measurements.svg";
@@ -263,7 +267,20 @@ import {
 } from "./lib/api";
 import { formatBytes, formatRate, formatSamples, formatSeconds, trimNumber } from "./lib/format";
 import { remoteId } from "./lib/remote";
-import { copyBrowserText, currentRemoteRuntime, hasWorkbenchRuntime, pickBrowserCapture, RemoteCaptureCancelled, saveBrowserFile, type RemoteRuntime } from "./lib/remoteRuntime";
+import {
+  copyBrowserText,
+  currentRemoteRuntime,
+  hasWorkbenchRuntime,
+  parseRemoteDeviceKey,
+  parseRemoteSessionKey,
+  pickBrowserCapture,
+  RemoteCaptureCancelled,
+  remoteRuntimeForSession,
+  remoteSessionKey,
+  saveBrowserFile,
+  setActiveDesktopRemoteRuntime,
+  type RemoteRuntime,
+} from "./lib/remoteRuntime";
 import { applyCapturePresentation, capturePresentation, presentationKey, writeCapturePresentation, type CapturePresentation } from "./lib/presentation";
 import { ProtocolTriggerPanel } from "./components/ProtocolTriggerPanel";
 import { mcpCaptureAnalyzers, type McpCaptureStartedEvent, type McpCaptureFinishedEvent } from "./lib/mcpCapture";
@@ -1901,21 +1918,66 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  interface DesktopRemoteHostState {
+    hostId: string;
+    origin: string;
+    hostLabel: string;
+    runtime: RemoteRuntime;
+    online: boolean;
+    devices: DeviceInfo[];
+  }
+  const [desktopRemotes, setDesktopRemotes] = useState<DesktopRemoteHostState[]>([]);
+  const desktopRemotesRef = useRef<DesktopRemoteHostState[]>([]);
+  desktopRemotesRef.current = desktopRemotes;
+  const desktopRemoteCleanupsRef = useRef(new Map<string, () => void>());
+  const [remotePanelInitialTab, setRemotePanelInitialTab] = useState<"host" | "connect">("host");
+
   const activeSession = useMemo(
     () => sessions.find((session) => session.id === activeSessionId) ?? null,
     [activeSessionId, sessions],
   );
-  const editDisabledReason = remote && (!remoteOnline ? i18n.t("remote:offline")
-    : !remote.connection.can_edit ? i18n.t("remote:editPermissionMissing") : undefined);
-  const activeHardwareBusyLock = useMemo(
-    () => (remote && activeSession ? remote.deviceBusyByOther(activeSession.selectedDevice) : null),
-    [remote, activeSession?.selectedDevice, collabVersion],
+  const activeRemoteEntry = useMemo(() => {
+    if (remote) {
+      return {
+        hostId: remote.hostId,
+        origin: remote.origin,
+        hostLabel: remote.hostLabel,
+        runtime: remote,
+        online: remoteOnline,
+        devices,
+      };
+    }
+    const parsed = parseRemoteSessionKey(activeSession?.id);
+    if (!parsed) return null;
+    return desktopRemotes.find((host) => host.hostId === parsed.hostId) ?? null;
+  }, [remote, remoteOnline, devices, activeSession?.id, desktopRemotes]);
+  const activeRemote = activeRemoteEntry?.runtime;
+  const activeRemoteOnline = activeRemoteEntry ? activeRemoteEntry.online : true;
+
+  useEffect(() => {
+    setActiveDesktopRemoteRuntime(remote ? null : (activeRemote ?? null));
+    return () => {
+      if (!remote) setActiveDesktopRemoteRuntime(null);
+    };
+  }, [remote, activeRemote]);
+
+  const allDevices = useMemo(
+    () => (remote ? devices : [...devices, ...desktopRemotes.flatMap((host) => host.devices)]),
+    [remote, devices, desktopRemotes],
   );
-  const captureDisabledReason = remote && (!remoteOnline ? i18n.t("remote:offline")
-    : !remote.connection.can_capture ? i18n.t("remote:capturePermissionMissing")
+  const sidebarDevices = activeRemoteEntry && !remote ? activeRemoteEntry.devices : devices;
+
+  const editDisabledReason = activeRemote && (!activeRemoteOnline ? i18n.t("remote:offline")
+    : !activeRemote.connection.can_edit ? i18n.t("remote:editPermissionMissing") : undefined);
+  const activeHardwareBusyLock = useMemo(
+    () => (activeRemote && activeSession ? activeRemote.deviceBusyByOther(activeSession.selectedDevice) : null),
+    [activeRemote, activeSession?.selectedDevice, collabVersion],
+  );
+  const captureDisabledReason = activeRemote && (!activeRemoteOnline ? i18n.t("remote:offline")
+    : !activeRemote.connection.can_capture ? i18n.t("remote:capturePermissionMissing")
     : activeHardwareBusyLock ? i18n.t("remote:hardwareBusyBy", { name: activeHardwareBusyLock.client_name })
     : activeSession?.readOnly ? i18n.t("remote:captureLocked") : undefined);
-  const trimDisabledReason = remote && (editDisabledReason || (activeSession && !remote.owns(activeSession.id)
+  const trimDisabledReason = activeRemote && (editDisabledReason || (activeSession && !activeRemote.owns(activeSession.id)
     ? i18n.t("remote:trimLocked") : undefined));
 
   useEffect(() => {
@@ -2006,8 +2068,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
 
   const selectedDevice = activeSession?.selectedDevice ?? draftSelectedDevice;
   const selected = useMemo(
-    () => devices.find((device) => device.id === selectedDevice) ?? null,
-    [devices, selectedDevice],
+    () => allDevices.find((device) => device.id === selectedDevice) ?? null,
+    [allDevices, selectedDevice],
   );
   const selectedCapabilities = deviceCapabilitiesById[selectedDevice] ?? null;
   const themeChannelContext = useMemo<ThemeChannelContext | null>(() => {
@@ -2147,7 +2209,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   const workbenchRefreshSequence = useRef(new Map<string, number>());
   const refreshWorkbench = useCallback(async (sessionId: string, force = false) => {
     if (!hasWorkbenchRuntime()) return;
-    if (!force && remote && !remote.controls(sessionId) && localScratchpadSessionsRef.current.has(sessionId)) {
+    const sessionRemote = remoteRuntimeForSession(sessionId);
+    if (!force && sessionRemote && !sessionRemote.controls(sessionId) && localScratchpadSessionsRef.current.has(sessionId)) {
       return;
     }
     const sequence = (workbenchRefreshSequence.current.get(sessionId) ?? 0) + 1;
@@ -2156,7 +2219,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       let snapshot = await readWorkbenchSnapshot(sessionId);
       if (workbenchRefreshSequence.current.get(sessionId) !== sequence) return;
       const live = sessionsRef.current.find((session) => session.id === sessionId);
-      if (!snapshot.context.analyzers_initialized && live?.analyzers.length && (!remote || (remote.connection.can_edit && remote.controls(sessionId)))) {
+      if (!snapshot.context.analyzers_initialized && live?.analyzers.length && (!sessionRemote || (sessionRemote.connection.can_edit && sessionRemote.controls(sessionId)))) {
         await replaceWorkbenchAnalyzers(snapshot, analyzerMetadataList(live.analyzers));
         snapshot = await readWorkbenchSnapshot(sessionId);
         if (workbenchRefreshSequence.current.get(sessionId) !== sequence) return;
@@ -2200,14 +2263,21 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
 
   const pendingPresentationEdits = useRef(new Set<string>());
   const failedPresentationEdits = useRef(new Map<string, string>());
-  useEffect(() => { failedPresentationEdits.current.clear(); }, [remote, remoteOnline]);
+  useEffect(() => { failedPresentationEdits.current.clear(); }, [activeRemote, activeRemoteOnline]);
   useEffect(() => {
-    if (!hasWorkbenchRuntime() || (remote && (!remote.connection.can_edit || !remoteOnline))) return;
+    if (!hasWorkbenchRuntime()) return;
     const timer = window.setTimeout(() => {
       for (const session of sessionsRef.current) {
         const snapshot = session.workbenchSnapshot;
         if (!snapshot?.context.finalized || !session.summary || session.busy) continue;
-        if (remote && !remote.controls(session.id)) {
+        const sessionRemote = remoteRuntimeForSession(session.id);
+        if (sessionRemote) {
+          const hostOnline = remote
+            ? remoteOnline
+            : (desktopRemotesRef.current.find((h) => h.runtime === sessionRemote)?.online ?? false);
+          if (!sessionRemote.connection.can_edit || !hostOnline) continue;
+        }
+        if (sessionRemote && !sessionRemote.controls(session.id)) {
           const baseline = snapshot.presentation
             ? presentationKey(snapshot.presentation.value)
             : (() => {
@@ -2222,7 +2292,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           }
           continue;
         }
-        if (remote && !snapshot.presentation && !remote.owns(session.id)) continue;
+        if (sessionRemote && !snapshot.presentation && !sessionRemote.owns(session.id)) continue;
         if (pendingPresentationEdits.current.has(session.id)) continue;
         const value = capturePresentation(session);
         const key = presentationKey(value);
@@ -2260,7 +2330,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     }
     const proposed = updater(live);
     const reconciled = { ...proposed, analyzers: reconcileHlaAnalyzers(live.analyzers, proposed.analyzers) };
-    if (remote && !remote.controls(sessionId)) {
+    const sessionRemote = remoteRuntimeForSession(sessionId);
+    if (sessionRemote && !sessionRemote.controls(sessionId)) {
       localScratchpadSessionsRef.current.add(sessionId);
       setCollabVersion((v) => v + 1);
       updateSession(sessionId, () => reconciled);
@@ -2313,7 +2384,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
 
   const receiveWorkbenchResult = useCallback((result: AnnotationResult) => {
     const sid = result.capture.session_id;
-    if (remote && !remote.controls(sid) && localScratchpadSessionsRef.current.has(sid)) {
+    const sessionRemote = remoteRuntimeForSession(sid);
+    if (sessionRemote && !sessionRemote.controls(sid) && localScratchpadSessionsRef.current.has(sid)) {
       return;
     }
     // Repair event gaps outside React's state updater (which may run twice).
@@ -2417,7 +2489,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     (deviceId = draftSelectedDevice, source?: UiSession) => {
       const index = sessionCounter.current;
       sessionCounter.current += 1;
-      const id = remote ? `remote-${remoteId()}` : `session-${Date.now()}-${index}`;
+      const parsedDev = parseRemoteDeviceKey(deviceId);
+      const id = remote
+        ? `remote-${remoteId()}`
+        : parsedDev
+          ? remoteSessionKey(parsedDev.hostId, `remote-${remoteId()}`)
+          : `session-${Date.now()}-${index}`;
       const session = makeSession(id, `Session ${index}`, deviceId, source);
       setSessions((current) => [...current, session]);
       setActiveSessionId(session.id);
@@ -2426,21 +2503,24 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     [draftSelectedDevice, remote],
   );
 
-  useEffect(() => {
-    if (!remote) return;
+  const attachRemoteHostSync = useCallback((
+    targetRemote: RemoteRuntime,
+    options: { isStandalone: boolean; focusFirstOnInitialSync?: boolean },
+  ) => {
     let disposed = false;
     let running = false;
     let requested = false;
+    let didInitialFocus = false;
     const known = new Map<string, CaptureRef>();
     async function sync() {
-      if (!remote || disposed) return;
+      if (disposed) return;
       requested = true;
       if (running) return;
       running = true;
       try {
         while (requested && !disposed) {
           requested = false;
-          const listing = await remote.list();
+          const listing = await targetRemote.list();
           if (disposed) return;
           const visible = listing.sessions.filter((record) =>
             !dismissedRemoteSessions.current.has(record.id) && Number.isSafeInteger(record.metadata.sample_count));
@@ -2465,20 +2545,23 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
               const index = sessions.findIndex((session) => session.id === record.id);
               const existing = sessions[index];
               if (existing && captureSessionRef.current === record.id) continue;
-              if (!existing && remote.hasImportInFlight() && record.owned) continue;
+              if (!existing && targetRemote.hasImportInFlight() && record.owned) continue;
               const job = listing.captures.find((item) => item.session_id === record.id);
               const busy = !record.finalized || job?.state === "running";
               const summary = job?.summary?.metadata.sample_count === record.metadata.sample_count && job.summary.metadata.captured_at === record.metadata.captured_at
                 ? job.summary : { metadata: record.metadata, bytes: record.bytes };
               const was = previous.get(record.id);
               const same = was?.capture_id === record.capture.capture_id;
-              const nextReadOnly = !record.owned || !remote.connection.can_capture || (!job && (!existing || existing.readOnly));
+              const nextReadOnly = !record.owned || !targetRemote.connection.can_capture || (!job && (!existing || existing.readOnly));
               if (existing && same && existing.busy === busy && existing.readOnly === nextReadOnly &&
                 existing.summary?.metadata.sample_count === summary.metadata.sample_count &&
                 existing.summary.metadata.trigger?.sample_index === summary.metadata.trigger?.sample_index) continue;
-              const title = record.metadata.source_device || record.id;
-              const session = existing ?? makeSession(record.id, title, record.metadata.source_device || DEFAULT_DEVICE_ID);
-              if (!existing && job?.owned && job.settings && job.settings.device_id === record.metadata.source_device) {
+              const title = record.metadata.source_device || targetRemote.toWireSessionId(record.id);
+              const defaultDeviceId = record.metadata.source_device
+                ? targetRemote.toUiDeviceId(record.metadata.source_device)
+                : targetRemote.toUiDeviceId(DEFAULT_DEVICE_ID);
+              const session = existing ?? makeSession(record.id, title, defaultDeviceId);
+              if (!existing && job?.owned && job.settings && job.settings.device_id === defaultDeviceId) {
                 session.settings = job.settings;
                 session.deviceSettings = deviceSettingsForCapture(job.settings);
               }
@@ -2496,11 +2579,24 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             return sessions.length === current.length && sessions.every((session, index) => session === current[index]) ? current : sessions;
           });
           for (const record of visible) {
-            if (remote.controls(record.id)) controlledSessionsRef.current.add(record.id);
+            if (targetRemote.controls(record.id)) controlledSessionsRef.current.add(record.id);
             else controlledSessionsRef.current.delete(record.id);
           }
           setCollabVersion((v) => v + 1);
-          setActiveSessionId((current) => current && !removed.has(current) ? current : visible[0]?.id ?? null);
+          if (options.isStandalone) {
+            setActiveSessionId((current) => current && !removed.has(current) ? current : visible[0]?.id ?? null);
+          } else {
+            setActiveSessionId((current) => {
+              if (current && removed.has(current)) {
+                return visible[0]?.id ?? sessionsRef.current.find((s) => !removed.has(s.id))?.id ?? null;
+              }
+              if (!didInitialFocus && options.focusFirstOnInitialSync && visible[0]) {
+                didInitialFocus = true;
+                return visible[0].id;
+              }
+              return current;
+            });
+          }
         }
       } catch (error) {
         if (!disposed) setStartupMessage(String(error));
@@ -2508,7 +2604,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         running = false;
       }
     }
-    const unlisten = remote.subscribe((event) => {
+    const unlisten = targetRemote.subscribe((event) => {
       if (event.kind === "workbench_event") {
         const notice = event.event;
         if (notice.kind === "annotations_changed") receiveWorkbenchResult(notice.result);
@@ -2518,7 +2614,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         if (notice.kind === "session_released") void sync();
       } else if (event.kind === "session_control_changed") {
         const wasController = controlledSessionsRef.current.has(event.session_id);
-        const isNowController = event.controller?.id === remote.connection.client.id;
+        const isNowController = event.controller?.id === targetRemote.connection.client.id;
         if (isNowController) controlledSessionsRef.current.add(event.session_id);
         else controlledSessionsRef.current.delete(event.session_id);
         setCollabVersion((v) => v + 1);
@@ -2535,7 +2631,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         void sync();
       } else if (event.kind === "control_request_denied") {
         setCollabVersion((v) => v + 1);
-        if (event.requester_id === remote.connection.client.id) {
+        if (event.requester_id === targetRemote.connection.client.id) {
           setCollabNotice(i18n.t("remote:collabControlDenied", { name: event.controller_name }));
         }
       } else if (event.kind === "capture_progress") {
@@ -2546,7 +2642,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         }
       } else if (event.kind === "resync_required") {
         void sync();
-        for (const session of sessionsRef.current) if (session.summary && !session.busy) void refreshWorkbench(session.id);
+        for (const session of sessionsRef.current) {
+          if (session.summary && !session.busy && remoteRuntimeForSession(session.id) === targetRemote) {
+            void refreshWorkbench(session.id);
+          }
+        }
       } else if (["capture_started", "capture_finished", "capture_imported", "capture_updated", "capture_closed", "capture_changed"].includes(event.kind)) {
         if (event.kind === "capture_started") pendingCaptureUiRef.current.delete(event.session_id);
         if (event.kind !== "capture_updated" || event.update?.session_id !== captureSessionRef.current) void sync();
@@ -2554,7 +2654,78 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     });
     void sync();
     return () => { disposed = true; unlisten(); };
-  }, [remote, receiveWorkbenchResult, refreshWorkbench, queueCaptureUiUpdate, statusT]);
+  }, [receiveWorkbenchResult, refreshWorkbench, queueCaptureUiUpdate, statusT]);
+
+  useEffect(() => {
+    if (!remote) return;
+    return attachRemoteHostSync(remote, { isStandalone: true });
+  }, [remote, attachRemoteHostSync]);
+
+  const handleDisconnectDesktopRemote = useCallback((hostId: string) => {
+    const entry = desktopRemotesRef.current.find((host) => host.hostId === hostId);
+    if (!entry) return;
+    const cleanup = desktopRemoteCleanupsRef.current.get(hostId);
+    desktopRemoteCleanupsRef.current.delete(hostId);
+    cleanup?.();
+    void entry.runtime.request("/logout", {}).catch(() => undefined).finally(() => {
+      entry.runtime.dispose();
+    });
+    setDesktopRemotes((current) => current.filter((host) => host.hostId !== hostId));
+    setSessions((current) => {
+      const remaining = current.filter((session) => parseRemoteSessionKey(session.id)?.hostId !== hostId);
+      setActiveSessionId((activeId) => {
+        if (activeId && parseRemoteSessionKey(activeId)?.hostId === hostId) {
+          return remaining[0]?.id ?? null;
+        }
+        return activeId;
+      });
+      return remaining;
+    });
+    setCollabVersion((v) => v + 1);
+  }, []);
+
+  const handleConnectDesktopRemote = useCallback((runtime: RemoteRuntime) => {
+    const hostId = runtime.hostId;
+    const origin = runtime.origin;
+    const hostLabel = runtime.hostLabel;
+    if (!hostId || !origin || !hostLabel) return;
+    setDesktopRemotes((current) => [
+      ...current.filter((item) => item.hostId !== hostId),
+      { hostId, origin, hostLabel, runtime, online: true, devices: [] },
+    ]);
+    void runtime.devices()
+      .then((hostDevices) => {
+        setDesktopRemotes((current) =>
+          current.map((item) => (item.hostId === hostId ? { ...item, devices: hostDevices } : item)),
+        );
+      })
+      .catch(() => undefined);
+
+    const stopSync = attachRemoteHostSync(runtime, {
+      isStandalone: false,
+      focusFirstOnInitialSync: true,
+    });
+    void runtime.poll(
+      (online) => {
+        setDesktopRemotes((current) =>
+          current.map((item) => (item.hostId === hostId && item.online !== online ? { ...item, online } : item)),
+        );
+      },
+      () => {
+        setCollabNotice(`${hostLabel}: ${i18n.t("remote:authorizationEnded")}`);
+        handleDisconnectDesktopRemote(hostId);
+      },
+    );
+    desktopRemoteCleanupsRef.current.set(hostId, stopSync);
+  }, [attachRemoteHostSync, handleDisconnectDesktopRemote]);
+
+  useEffect(() => {
+    return () => {
+      for (const cleanup of desktopRemoteCleanupsRef.current.values()) cleanup();
+      desktopRemoteCleanupsRef.current.clear();
+      for (const host of desktopRemotesRef.current) host.runtime.dispose();
+    };
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -2562,6 +2733,18 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       setDevices(next);
       setDraftSelectedDevice((current) => (next.some((device) => device.id === current) ? current : next[0]?.id ?? current));
       setStartupMessage(`${next.length} device source${next.length === 1 ? "" : "s"}`);
+
+      if (!remote && desktopRemotesRef.current.length > 0) {
+        for (const host of desktopRemotesRef.current) {
+          void host.runtime.devices()
+            .then((hostDevices) => {
+              setDesktopRemotes((current) =>
+                current.map((item) => (item.hostId === host.hostId ? { ...item, devices: hostDevices } : item)),
+              );
+            })
+            .catch(() => undefined);
+        }
+      }
 
       const physicalDevices = next.filter(
         (device) =>
@@ -2620,7 +2803,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeRemote]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2634,12 +2817,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeRemote]);
 
   useEffect(() => {
-    if (!remote) return;
+    if (!activeRemote) return;
     let cancelled = false;
-    void remote.hlaExtensions()
+    void activeRemote.hlaExtensions()
       .then((packages) => {
         if (cancelled || packages.length === 0) return;
         const remoteRecords = packages.map(extensionRecordFromPackage);
@@ -2654,7 +2837,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return () => {
       cancelled = true;
     };
-  }, [remote]);
+  }, [activeRemote]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2956,12 +3139,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     [activeSession?.analyzers, graphAnalyzerDecodeSignature, visibleChannelSignature],
   );
   const visibleAnalogChannelEntries = useMemo(
-    () => (activeSession && (!activeSession.readOnly || (remote && activeSession.workbenchSnapshot?.presentation))
+    () => (activeSession && (!activeSession.readOnly || (activeRemote && activeSession.workbenchSnapshot?.presentation))
       ? enabledAnalogChannels(activeSession.deviceSettings.analogChannels.slice(
           0, analogChannelCountForCapabilities(selectedCapabilities),
         ))
       : []),
-    [activeSession?.deviceSettings.analogChannels, activeSession?.readOnly, activeSession?.workbenchSnapshot?.presentation, remote, selectedCapabilities],
+    [activeSession?.deviceSettings.analogChannels, activeSession?.readOnly, activeSession?.workbenchSnapshot?.presentation, activeRemote, selectedCapabilities],
   );
   const fittedRowHeights = useMemo(() => fitChannelRowsToViewport(graphViewportHeight, [
     ...visibleChannelIndexes.map((_, index) => ({
@@ -3448,7 +3631,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     if (!useBackendFrameLoop()) return;
     const session = activeSession;
     if (!session?.id || !session.summary) return;
-    setSessionFrameLive(session.id, session.busy && !remote);
+    setSessionFrameLive(session.id, session.busy && !activeRemote);
     void setGraphViewLimits(session.id, {
       live: session.busy,
       maximum_samples: session.viewportMaxSamples ?? null,
@@ -3485,12 +3668,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     }
     previousSessionBusyRef.current = session.busy;
   }, [activeSession?.busy, activeSession?.id, activeSession?.summary?.metadata.captured_at,
-    activeSession?.summary?.metadata.sample_rate_hz, activeSession?.viewportMaxSamples, remote]);
+    activeSession?.summary?.metadata.sample_rate_hz, activeSession?.viewportMaxSamples, activeRemote]);
 
   useEffect(() => {
-    if (!remote || !activeSession?.summary) return;
+    if (!activeRemote || !activeSession?.summary) return;
     invalidateSessionFrame(activeSession.id);
-  }, [remote, activeSession?.id, activeSession?.busy, activeSession?.summary?.metadata.sample_count]);
+  }, [activeRemote, activeSession?.id, activeSession?.busy, activeSession?.summary?.metadata.sample_count]);
 
   // Circuit breaker. The backend frame loop replaces the tile pipeline, so if it
   // stops producing usable frames the graph would have no other source. When the
@@ -4104,7 +4287,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   ]);
 
   async function runCaptureForSession(session: UiSession, deviceId: string) {
-    if (remote && (!remote.connection.can_capture || !remoteOnline)) {
+    const sessionRemote = remoteRuntimeForSession(session.id);
+    const sessionRemoteOnline = remote
+      ? remoteOnline
+      : (desktopRemotesRef.current.find((h) => h.runtime === sessionRemote)?.online ?? true);
+    if (sessionRemote && (!sessionRemote.connection.can_capture || !sessionRemoteOnline)) {
       updateSession(session.id, (current) => ({ ...current, message: i18n.t("remote:permissionMissing") }));
       return;
     }
@@ -4131,7 +4318,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       }));
       return;
     }
-    const captureDevice = devices.find((device) => device.id === deviceId) ?? selected;
+    const captureDevice = allDevices.find((device) => device.id === deviceId) ?? selected;
     const nextSettings = clampCaptureSettingsToCapabilities(
       settingsFromDeviceSettings(session, deviceId),
       capabilitiesForDevice(deviceId),
@@ -4283,7 +4470,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     } catch (error) {
       pendingCaptureUiRef.current.delete(session.id);
       const message = error instanceof RemoteCaptureCancelled ? statusT("captureStoppedEmpty") : String(error);
-      updateSession(session.id, (current) => remote && !remote.owns(session.id)
+      updateSession(session.id, (current) => sessionRemote && !sessionRemote.owns(session.id)
         ? clearRemoteCapture(current, message) : { ...current, message });
     } finally {
       updateSession(session.id, (current) => ({ ...current, busy: false }));
@@ -4845,8 +5032,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session) return;
     const next = updater(session.timingMarkers);
-    if (!hasWorkbenchRuntime() || (remote && !remote.controls(sessionId))) {
-      if (remote) {
+    const sessionRemote = remoteRuntimeForSession(sessionId);
+    if (!hasWorkbenchRuntime() || (sessionRemote && !sessionRemote.controls(sessionId))) {
+      if (sessionRemote) {
         localScratchpadSessionsRef.current.add(sessionId);
         setCollabVersion((v) => v + 1);
       }
@@ -4873,7 +5061,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function undoAnnotations(sessionId: string) {
-    if (editDisabledReason || (remote && !remote.controls(sessionId))) return;
+    const sessionRemote = remoteRuntimeForSession(sessionId);
+    if (editDisabledReason || (sessionRemote && !sessionRemote.controls(sessionId))) return;
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session?.workbenchSnapshot?.undo_batch_id || session.busy) return;
     try { receiveWorkbenchResult(await undoWorkbenchAnnotations(session.workbenchSnapshot)); await refreshWorkbench(sessionId); }
@@ -4890,7 +5079,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       sample: clampWaveformAnnotationSample(annotation.sample, waveformAnnotationTotalSamples()),
       title: annotation.title.trim().slice(0, WAVEFORM_ANNOTATION_TITLE_LIMIT),
     };
-    if (hasWorkbenchRuntime() && !(remote && !remote.controls(session.id))) {
+    const sessionRemote = remoteRuntimeForSession(session.id);
+    if (hasWorkbenchRuntime() && !(sessionRemote && !sessionRemote.controls(session.id))) {
       const snapshot = session.annotationEditor?.snapshot ?? session.workbenchSnapshot;
       const previous = snapshot?.annotations.find((a) => a.id === saved.id);
       const operation: AnnotationOperation = { op: previous ? "update" : "create", id: saved.id, annotation: waveformAnnotationInput(saved, previous) };
@@ -4898,7 +5088,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       updateSession(session.id, (current) => ({ ...current, annotationEditor: null, selectedAnnotationId: saved.id, message: annotationsT("saved") }));
       return;
     }
-    if (remote) {
+    if (sessionRemote) {
       localScratchpadSessionsRef.current.add(session.id);
       setCollabVersion((v) => v + 1);
     }
@@ -4916,14 +5106,15 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   async function deleteWaveformAnnotation(id: string) {
     const session = activeSession;
     if (!session) return;
-    if (hasWorkbenchRuntime() && !(remote && !remote.controls(session.id))) {
+    const sessionRemote = remoteRuntimeForSession(session.id);
+    if (hasWorkbenchRuntime() && !(sessionRemote && !sessionRemote.controls(session.id))) {
       const snapshot = session.annotationEditor?.annotation.id === id ? session.annotationEditor.snapshot : session.workbenchSnapshot;
       if (!(await commitWaveformAnnotationOperations(session, [{ op: "delete", id }], snapshot))) return;
       updateSession(session.id, (current) => ({ ...current, annotationEditor: current.annotationEditor?.annotation.id === id ? null : current.annotationEditor,
         selectedAnnotationId: current.selectedAnnotationId === id ? null : current.selectedAnnotationId, message: annotationsT("deleted") }));
       return;
     }
-    if (remote) {
+    if (sessionRemote) {
       localScratchpadSessionsRef.current.add(session.id);
       setCollabVersion((v) => v + 1);
     }
@@ -4948,7 +5139,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     const session = activeSession;
     if (!session || session.busy) return;
     const clamped = clampWaveformAnnotationSample(sample, waveformAnnotationTotalSamples());
-    if (hasWorkbenchRuntime() && !(remote && !remote.controls(session.id))) {
+    const sessionRemote = remoteRuntimeForSession(session.id);
+    if (hasWorkbenchRuntime() && !(sessionRemote && !sessionRemote.controls(session.id))) {
       if (token && token !== workbenchEditToken(session.workbenchSnapshot)) {
         await refreshWorkbench(session.id);
         updateSession(session.id, (s) => ({ ...s, message: annotationsT("versionConflict") }));
@@ -4960,7 +5152,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         annotation: waveformAnnotationInput({ ...annotation, sample: clamped }, session.workbenchSnapshot?.annotations.find((a) => a.id === id)) }]);
       return;
     }
-    if (remote) {
+    if (sessionRemote) {
       localScratchpadSessionsRef.current.add(session.id);
       setCollabVersion((v) => v + 1);
     }
@@ -5139,10 +5331,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
 
   async function handleSave() {
     if (!activeSession?.summary || activeSession.busy) return;
-    if (remote) {
-      if (remoteOnline) setSaveSessionId(activeSession.id);
+    if (activeRemote && !isTauriRuntime()) {
+      if (activeRemoteOnline) setSaveSessionId(activeSession.id);
       return;
     }
+    if (activeRemote && !activeRemoteOnline) return;
     try {
       if (isWebUsbRuntime()) {
         await saveCapture(activeSession.id, "");
@@ -5169,10 +5362,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   async function handleExportCompatibleFormat(format: CompatibleExportFormat) {
     setExportMenuOpen(false);
     if (!activeSession?.summary || activeSession.busy) return;
-    if (remote) {
-      if (remoteOnline) setSaveSessionId(activeSession.id);
+    if (activeRemote && !isTauriRuntime()) {
+      if (activeRemoteOnline) setSaveSessionId(activeSession.id);
       return;
     }
+    if (activeRemote && !activeRemoteOnline) return;
     const filterMeta: Record<CompatibleExportFormat, { name: string; statusKey: string }> = {
       sal: { name: "Saleae Logic 2", statusKey: "salExported" },
       sr: { name: "PulseView / sigrok", statusKey: "sigrokExported" },
@@ -6304,7 +6498,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     if (!target || target.busy) return;
     const nextSessions = sessions.filter((session) => session.id !== sessionId);
     const targetIndex = sessions.findIndex((session) => session.id === sessionId);
-    if (remote) dismissedRemoteSessions.current.add(sessionId);
+    if (remoteRuntimeForSession(sessionId)) dismissedRemoteSessions.current.add(sessionId);
     void releaseGraphSession(sessionId).catch((error) => setStartupMessage(String(error)));
     mcpCaptureSessionsRef.current.delete(sessionId);
     setSessions(nextSessions);
@@ -6594,23 +6788,37 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
 
   const saveSession = sessions.find((session) => session.id === saveSessionId);
 
-  const remoteClients = remote ? remote.clients() : [];
-  const remoteHardwareBusy = remote ? remote.hardwareBusy() : [];
-  const canControlRemote = Boolean(remote && (remote.connection.can_edit || remote.connection.can_capture));
-  const activeSessionControlsMe = Boolean(remote && activeSession && remote.controls(activeSession.id));
-  const activeSessionController = remote && activeSession ? remote.controllerOf(activeSession.id) : null;
-  const activeSessionPendingRequest = remote && activeSession ? remote.pendingRequestOf(activeSession.id) : null;
+  const connectedDesktopHostSummaries = useMemo(
+    () =>
+      desktopRemotes.map((host) => ({
+        hostId: host.hostId,
+        origin: host.origin,
+        hostLabel: host.hostLabel,
+        online: host.online,
+        devices: host.devices,
+        deviceCount: host.devices.length,
+        sessionCount: sessions.filter((s) => parseRemoteSessionKey(s.id)?.hostId === host.hostId).length,
+      })),
+    [desktopRemotes, sessions],
+  );
+
+  const remoteClients = activeRemote ? activeRemote.clients() : [];
+  const remoteHardwareBusy = activeRemote ? activeRemote.hardwareBusy() : [];
+  const canControlRemote = Boolean(activeRemote && (activeRemote.connection.can_edit || activeRemote.connection.can_capture));
+  const activeSessionControlsMe = Boolean(activeRemote && activeSession && activeRemote.controls(activeSession.id));
+  const activeSessionController = activeRemote && activeSession ? activeRemote.controllerOf(activeSession.id) : null;
+  const activeSessionPendingRequest = activeRemote && activeSession ? activeRemote.pendingRequestOf(activeSession.id) : null;
   const activeSessionHasScratchpad = Boolean(
-    remote && activeSession && !activeSessionControlsMe && localScratchpadSessionsRef.current.has(activeSession.id),
+    activeRemote && activeSession && !activeSessionControlsMe && localScratchpadSessionsRef.current.has(activeSession.id),
   );
   const incomingControlRequest = (() => {
-    if (!remote) return null;
-    if (activeSession && activeSessionControlsMe && activeSessionPendingRequest) {
+    if (activeRemote && activeSession && activeSessionControlsMe && activeSessionPendingRequest) {
       return { sessionId: activeSession.id, sessionName: activeSession.name, request: activeSessionPendingRequest };
     }
     for (const s of sessions) {
-      if (remote.controls(s.id)) {
-        const req = remote.pendingRequestOf(s.id);
+      const sessionRemote = remoteRuntimeForSession(s.id);
+      if (sessionRemote?.controls(s.id)) {
+        const req = sessionRemote.pendingRequestOf(s.id);
         if (req) return { sessionId: s.id, sessionName: s.name, request: req };
       }
     }
@@ -6620,10 +6828,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   void collabVersion;
 
   async function handleClaimControl(sessionId: string) {
-    if (!remote || collabBusy) return;
+    const targetRemote = remoteRuntimeForSession(sessionId);
+    if (!targetRemote || collabBusy) return;
     setCollabBusy(true);
     try {
-      await remote.claimControl(sessionId);
+      await targetRemote.claimControl(sessionId);
       controlledSessionsRef.current.add(sessionId);
       localScratchpadSessionsRef.current.delete(sessionId);
       failedPresentationEdits.current.delete(sessionId);
@@ -6638,10 +6847,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function handleRequestControl(sessionId: string) {
-    if (!remote || collabBusy) return;
+    const targetRemote = remoteRuntimeForSession(sessionId);
+    if (!targetRemote || collabBusy) return;
     setCollabBusy(true);
     try {
-      const result = await remote.requestControl(sessionId);
+      const result = await targetRemote.requestControl(sessionId);
       setCollabVersion((v) => v + 1);
       if (result.granted) {
         controlledSessionsRef.current.add(sessionId);
@@ -6658,10 +6868,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function handleRespondControl(sessionId: string, approve: boolean, requesterId?: string) {
-    if (!remote || collabBusy) return;
+    const targetRemote = remoteRuntimeForSession(sessionId);
+    if (!targetRemote || collabBusy) return;
     setCollabBusy(true);
     try {
-      await remote.respondControlRequest(sessionId, approve, requesterId);
+      await targetRemote.respondControlRequest(sessionId, approve, requesterId);
       if (approve) controlledSessionsRef.current.delete(sessionId);
       setCollabVersion((v) => v + 1);
     } catch (error) {
@@ -6672,10 +6883,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function handleTransferControl(sessionId: string, targetClientId: string) {
-    if (!remote || collabBusy) return;
+    const targetRemote = remoteRuntimeForSession(sessionId);
+    if (!targetRemote || collabBusy) return;
     setCollabBusy(true);
     try {
-      await remote.transferControl(sessionId, targetClientId);
+      await targetRemote.transferControl(sessionId, targetClientId);
       controlledSessionsRef.current.delete(sessionId);
       setCollabVersion((v) => v + 1);
     } catch (error) {
@@ -6686,10 +6898,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function handleReleaseControl(sessionId: string) {
-    if (!remote || collabBusy) return;
+    const targetRemote = remoteRuntimeForSession(sessionId);
+    if (!targetRemote || collabBusy) return;
     setCollabBusy(true);
     try {
-      await remote.releaseControl(sessionId);
+      await targetRemote.releaseControl(sessionId);
       controlledSessionsRef.current.delete(sessionId);
       setCollabVersion((v) => v + 1);
     } catch (error) {
@@ -6700,7 +6913,8 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function handleSyncSharedView(sessionId: string) {
-    if (!remote || collabBusy) return;
+    const targetRemote = remoteRuntimeForSession(sessionId);
+    if (!targetRemote || collabBusy) return;
     setCollabBusy(true);
     try {
       localScratchpadSessionsRef.current.delete(sessionId);
@@ -6714,12 +6928,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }
 
   async function handleRenameClient() {
-    if (!remote || collabBusy) return;
+    if (!activeRemote || collabBusy) return;
     const trimmed = clientNameDraft.trim();
     if (!trimmed) return;
     setCollabBusy(true);
     try {
-      await remote.renameClient(trimmed);
+      await activeRemote.renameClient(trimmed);
       setEditingClientName(false);
       setCollabVersion((v) => v + 1);
     } catch (error) {
@@ -6757,16 +6971,19 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         void importBrowserCapture(file);
       } : undefined}>
       <section className="appContent">
-        <WorkbenchWindowBar status={<span>{remote && !remoteOnline ? i18n.t("remote:offline") : activeMessage}</span>}>
+        <WorkbenchWindowBar
+          badge={remote?.hostLabel ? `REMOTE · ${remote.hostLabel}` : undefined}
+          status={<span>{activeRemote && !activeRemoteOnline ? i18n.t("remote:offline") : activeMessage}</span>}
+        >
           {!isWebUsbRuntime() && <button className="tool-button text-tool" disabled={Boolean(remote)} title={i18n.t(remote ? "remote:hostOnlyControl" : "terminal:open")} onClick={() => window.dispatchEvent(new Event("sigpilot:toggle-terminal"))}>
             <Terminal size={14} />
             {i18n.t("terminal:title")}
           </button>}
-          {!isWebUsbRuntime() && <button className="tool-button text-tool" disabled={Boolean(editDisabledReason)} title={editDisabledReason ?? t("openCapture")} onClick={handleOpen}>
+          {!isWebUsbRuntime() && <button className="tool-button text-tool" disabled={Boolean(remote && editDisabledReason)} title={(remote && editDisabledReason) || t("openCapture")} onClick={handleOpen}>
             <FolderOpen size={14} />
             {t("open")}
           </button>}
-          {remote && (
+          {activeRemote && (
             <div className="windowBarMenuAnchor" ref={collabMenuRef}>
               <button
                 className={`tool-button text-tool remoteCollabPill ${collabPillTone} ${collabMenuOpen ? "active" : ""}`}
@@ -6777,6 +6994,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                 onClick={() => setCollabMenuOpen((open) => !open)}
               >
                 <span className={`remoteCollabDot ${collabPillTone}`} />
+                {!remote && activeRemoteEntry?.hostLabel && (
+                  <span className="remoteCollabHostTag">
+                    <Globe size={11} />
+                    {activeRemoteEntry.hostLabel}
+                  </span>
+                )}
                 <span className="remoteCollabPillText">{collabPillLabel}</span>
                 <span className="remoteCollabCount">
                   <Users size={11} />
@@ -6787,6 +7010,15 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
               </button>
               {collabMenuOpen && (
                 <div className="windowBarDropdownMenu remoteCollabMenu" role="menu" data-testid="remote-collab-popover">
+                  {!remote && activeRemoteEntry?.hostLabel && (
+                    <>
+                      <div className="remoteCollabHostBanner">
+                        <Globe size={12} />
+                        <span>{activeRemoteEntry.hostLabel}</span>
+                      </div>
+                      <div className="windowBarMenuDivider" role="separator" />
+                    </>
+                  )}
                   <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabYourIdentity")}</div>
                   <div className="remoteCollabIdentityRow">
                     {editingClientName ? (
@@ -6809,12 +7041,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                       </form>
                     ) : (
                       <>
-                        <span className="remoteCollabName">{remote.connection.client.name}</span>
+                        <span className="remoteCollabName">{activeRemote.connection.client.name}</span>
                         <button
                           type="button"
                           className="remoteCollabInlineBtn"
                           onClick={() => {
-                            setClientNameDraft(remote.connection.client.name);
+                            setClientNameDraft(activeRemote.connection.client.name);
                             setEditingClientName(true);
                           }}
                         >
@@ -6862,11 +7094,11 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                               </div>
                             </div>
                           )}
-                          {remoteClients.filter((c) => c.id !== remote.connection.client.id && c.online !== false).length > 0 && (
+                          {remoteClients.filter((c) => c.id !== activeRemote.connection.client.id && c.online !== false).length > 0 && (
                             <>
                               <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabTransferTo")}</div>
                               {remoteClients
-                                .filter((c) => c.id !== remote.connection.client.id && c.online !== false)
+                                .filter((c) => c.id !== activeRemote.connection.client.id && c.online !== false)
                                 .map((peer) => (
                                   <button
                                     key={peer.id}
@@ -6892,7 +7124,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                         </>
                       ) : activeSessionController ? (
                         <>
-                          {activeSessionPendingRequest?.requester_id === remote.connection.client.id ? (
+                          {activeSessionPendingRequest?.requester_id === activeRemote.connection.client.id ? (
                             <p className="remoteCollabPendingNote">
                               {i18n.t("remote:collabRequestPending", { name: activeSessionController.name })}
                             </p>
@@ -6936,7 +7168,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                       <div className="windowBarMenuSectionLabel">{i18n.t("remote:collabHardwareStatus")}</div>
                       {remoteHardwareBusy.map((lock) => (
                         <div className="remoteCollabHardwareRow" key={lock.job_id}>
-                          <code>{lock.device_id || "default"}</code>
+                          <code>{activeRemote.toWireDeviceId(lock.device_id) || "default"}</code>
                           <span>{lock.client_name}</span>
                         </div>
                       ))}
@@ -6949,7 +7181,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                   </div>
                   <div className="remoteCollabClientList">
                     {remoteClients.map((peer) => {
-                      const isMe = peer.id === remote.connection.client.id;
+                      const isMe = peer.id === activeRemote.connection.client.id;
                       const isController = activeSessionController?.id === peer.id;
                       return (
                         <div className="remoteCollabClientRow" key={peer.id}>
@@ -6962,6 +7194,22 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                       );
                     })}
                   </div>
+                  {!remote && activeRemoteEntry?.hostId && (
+                    <>
+                      <div className="windowBarMenuDivider" role="separator" />
+                      <button
+                        className="windowBarMenuItem"
+                        type="button"
+                        onClick={() => {
+                          setCollabMenuOpen(false);
+                          if (activeRemoteEntry.hostId) handleDisconnectDesktopRemote(activeRemoteEntry.hostId);
+                        }}
+                      >
+                        <Unplug size={12} />
+                        <span>{i18n.t("remote:clientDisconnect")}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -6974,7 +7222,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             className="tool-button text-tool"
             title={t("saveCapture")}
             onClick={handleSave}
-            disabled={!activeSession?.summary || activeSession.busy || Boolean(remote && !remoteOnline)}
+            disabled={!activeSession?.summary || activeSession.busy || Boolean(activeRemote && !activeRemoteOnline)}
           >
             <Save size={14} />
             {t("save")}
@@ -7073,7 +7321,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           )}
         </WorkbenchWindowBar>
 
-        {remote && incomingControlRequest && (
+        {(activeRemote || desktopRemotes.length > 0) && incomingControlRequest && (
           <div className="remoteCollabBanner" role="status" data-testid="remote-control-request-banner">
             <span>
               {i18n.t("remote:collabIncomingRequest", { name: incomingControlRequest.request.requester_name })}
@@ -7110,7 +7358,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             </div>
           </div>
         )}
-        {remote && !incomingControlRequest && collabNotice && (
+        {(activeRemote || desktopRemotes.length > 0) && !incomingControlRequest && collabNotice && (
           <div className="remoteCollabBanner notice" role="status">
             <span>{collabNotice}</span>
             <button type="button" className="remoteCollabDismissBtn" onClick={() => setCollabNotice(null)} aria-label="Dismiss">
@@ -7146,7 +7394,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                   editDisabledReason={editDisabledReason}
                   hasCapture={Boolean(activeSession?.summary)}
                   memoryUsage={activeSession?.memoryUsage ?? null}
-                  readOnly={Boolean(activeSession?.readOnly || (remote && (!remote.connection.can_capture || !remoteOnline)))}
+                  readOnly={Boolean(activeSession?.readOnly || (activeRemote && (!activeRemote.connection.can_capture || !activeRemoteOnline)))}
                   onCommand={invokeCommand}
                   onFit={fitViewport}
                   onStart={handleCapture}
@@ -7545,14 +7793,24 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                 showCaptureImport={!isWebUsbRuntime()}
                 onSelectDevice={setSelectedDeviceForActive}
                 selectedDevice={selectedDevice}
+                desktopRemoteClient={
+                  !remote && isTauriRuntime()
+                    ? {
+                        connectedHosts: connectedDesktopHostSummaries,
+                        onConnectedInWindow: handleConnectDesktopRemote,
+                        onDisconnectHost: handleDisconnectDesktopRemote,
+                      }
+                    : undefined
+                }
               />
             )}
           </section>
 
           <RightSidebar
             availableAnalyzers={availableAnalyzers}
-            devices={devices}
-            remote={remote ? { captureDisabledReason, editDisabledReason } : undefined}
+            devices={sidebarDevices}
+            standaloneRemote={Boolean(remote)}
+            remote={activeRemote ? { captureDisabledReason, editDisabledReason } : undefined}
             hostTools={{
               extensions,
               logStatus,
@@ -7565,6 +7823,15 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                 if (activeSession) updateSession(activeSession.id, (session) => ({ ...session, message }));
                 else setStartupMessage(message);
               },
+              desktopRemoteClient:
+                !remote && isTauriRuntime()
+                  ? {
+                      initialTab: remotePanelInitialTab,
+                      connectedHosts: connectedDesktopHostSummaries,
+                      onConnectedInWindow: handleConnectDesktopRemote,
+                      onDisconnectHost: handleDisconnectDesktopRemote,
+                    }
+                  : undefined,
             }}
             onChangePreferences={(updater) => setPreferences(updater)}
             onOpenPreferences={() => setPreferencesOpen(true)}
@@ -7675,6 +7942,16 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         <BottomBar
           activeSessionId={activeSessionId}
           devices={devices}
+          remoteHosts={!remote ? connectedDesktopHostSummaries : []}
+          onOpenRemoteConnect={
+            !remote && isTauriRuntime()
+              ? () => {
+                  setFooterPopover(null);
+                  setRemotePanelInitialTab("connect");
+                  setSelectedPanel("remote");
+                }
+              : undefined
+          }
           remote={Boolean(remote)}
           editDisabledReason={editDisabledReason}
           footerPopover={footerPopover}
@@ -7682,11 +7959,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           onCreateSession={createSessionFromFooter}
           onDuplicateSession={duplicateSessionSetup}
           onRefreshDevices={refreshDevices}
-          onRenameSession={(sessionId, name) =>
+          onRenameSession={(sessionId, name) => {
+            const sessionRemote = remoteRuntimeForSession(sessionId);
             updateSession(sessionId, (session) =>
-              (remote ? editDisabledReason : session.readOnly) ? session : { ...session, name: name.trim() ? name : session.name },
-            )
-          }
+              (sessionRemote ? editDisabledReason : session.readOnly) ? session : { ...session, name: name.trim() ? name : session.name },
+            );
+          }}
           onSelectDevice={setSelectedDeviceForActive}
           onSelectSession={setActiveSessionId}
           onChangeLocale={(locale) => setPreferences((current) => ({ ...current, locale }))}
@@ -9650,6 +9928,8 @@ function LegacyTimingMarkersOverlay({
 function BottomBar({
   activeSessionId,
   devices,
+  remoteHosts = [],
+  onOpenRemoteConnect,
   remote,
   editDisabledReason,
   footerPopover,
@@ -9676,6 +9956,8 @@ function BottomBar({
 }: {
   activeSessionId: string | null;
   devices: DeviceInfo[];
+  remoteHosts?: Array<ConnectedDesktopRemoteSummary & { devices: DeviceInfo[] }>;
+  onOpenRemoteConnect?: () => void;
   remote?: boolean;
   editDisabledReason?: string;
   footerPopover: FooterPopover;
@@ -9729,19 +10011,24 @@ function BottomBar({
       </div>
 
       <div className="sessionTabs" role="tablist" aria-label={t("captureSessions")}>
-        {sessions.map((session) => (
-          <SessionTab
-            isActive={session.id === activeSessionId}
-            canRename={remote ? !editDisabledReason : !session.readOnly}
-            lockReason={remote ? i18n.t("remote:captureLocked") : undefined}
-            key={session.id}
-            onClose={() => onCloseSession(session.id)}
-            onDuplicate={() => onDuplicateSession(session.id)}
-            onRename={(name) => onRenameSession(session.id, name)}
-            onSelect={() => onSelectSession(session.id)}
-            session={session}
-          />
-        ))}
+        {sessions.map((session) => {
+          const tabRemote = !remote ? remoteRuntimeForSession(session.id) : null;
+          const isRemoteTab = Boolean(remote || tabRemote);
+          return (
+            <SessionTab
+              isActive={session.id === activeSessionId}
+              canRename={isRemoteTab ? !editDisabledReason : !session.readOnly}
+              lockReason={isRemoteTab ? i18n.t("remote:captureLocked") : undefined}
+              remoteHostLabel={tabRemote?.hostLabel ?? undefined}
+              key={session.id}
+              onClose={() => onCloseSession(session.id)}
+              onDuplicate={() => onDuplicateSession(session.id)}
+              onRename={(name) => onRenameSession(session.id, name)}
+              onSelect={() => onSelectSession(session.id)}
+              session={session}
+            />
+          );
+        })}
       </div>
 
       {sessions.length > 0 && (
@@ -9756,13 +10043,54 @@ function BottomBar({
           </button>
           {footerPopover === "newSession" && (
             <FooterPopoverBox className="deviceMenuPopover newSessionPopover" align="left">
-              <div className="footerMenuHeading">New Session</div>
+              <div className="footerMenuHeading">
+                {remoteHosts.length > 0 ? i18n.t("remote:clientLocalDevicesGroup") : "New Session"}
+              </div>
               <DeviceMenuRows
                 devices={devices}
                 onCreateSession={onCreateSession}
                 onRefreshDevices={onRefreshDevices}
                 selectedDevice={selectedDevice}
               />
+              {remoteHosts.map((host) => (
+                <Fragment key={host.hostId}>
+                  <div className="footerMenuDivider" />
+                  <div className="footerMenuHeading remoteFooterMenuHeading">
+                    <span className={`remoteStatusDot ${host.online ? "online" : "offline"}`} />
+                    <Globe size={12} />
+                    <span>{i18n.t("remote:clientRemoteDevicesGroup", { host: host.hostLabel })}</span>
+                  </div>
+                  {host.devices.length === 0 ? (
+                    <div className="footerMenuEmpty">{i18n.t("remote:clientNoRemoteDevices")}</div>
+                  ) : (
+                    host.devices.map((device) => (
+                      <button
+                        className={`footerMenuItem ${device.id === selectedDevice ? "selected" : ""}`}
+                        disabled={!host.online}
+                        key={device.id}
+                        onClick={() => onCreateSession(device.id)}
+                        type="button"
+                      >
+                        <Globe size={13} />
+                        <span>{device.label}</span>
+                      </button>
+                    ))
+                  )}
+                </Fragment>
+              ))}
+              {onOpenRemoteConnect && (
+                <>
+                  <div className="footerMenuDivider" />
+                  <button
+                    className="footerMenuItem"
+                    onClick={onOpenRemoteConnect}
+                    type="button"
+                  >
+                    <PlugZap size={13} />
+                    <span>{i18n.t("remote:clientNewRemoteSession")}</span>
+                  </button>
+                </>
+              )}
             </FooterPopoverBox>
           )}
         </div>
@@ -9838,6 +10166,7 @@ function SessionTab({
   isActive,
   canRename,
   lockReason,
+  remoteHostLabel,
   onClose,
   onDuplicate,
   onRename,
@@ -9847,6 +10176,7 @@ function SessionTab({
   isActive: boolean;
   canRename: boolean;
   lockReason?: string;
+  remoteHostLabel?: string;
   onClose: () => void;
   onDuplicate: () => void;
   onRename: (name: string) => void;
@@ -9885,6 +10215,14 @@ function SessionTab({
         setContextMenu({ x: event.clientX, y: event.clientY });
       }}
     >
+      {remoteHostLabel && (
+        <span
+          className="sessionTabRemoteIcon"
+          title={i18n.t("remote:clientRemoteBadge", { host: remoteHostLabel })}
+        >
+          <Globe size={12} />
+        </span>
+      )}
       {isActive && canRename ? (
         <input
           aria-label={t("sessionName")}
@@ -10046,6 +10384,12 @@ interface SidebarHostTools {
   onCopyLogs: () => void | Promise<void>;
   onSaveLogs: () => void | Promise<void>;
   onNotify: (message: string) => void;
+  desktopRemoteClient?: {
+    initialTab: "host" | "connect";
+    connectedHosts: ConnectedDesktopRemoteSummary[];
+    onConnectedInWindow: (runtime: RemoteRuntime) => void;
+    onDisconnectHost: (hostId: string) => void;
+  };
 }
 
 interface RemoteAnalyzerData {
@@ -10065,6 +10409,7 @@ export function RightSidebar({
   availableAnalyzers,
   devices,
   hostTools,
+  standaloneRemote = false,
   remote,
   onChangePreferences,
   onAddAnalyzer,
@@ -10094,6 +10439,7 @@ export function RightSidebar({
   availableAnalyzers: AnalyzerLibraryChoice[];
   devices: DeviceInfo[];
   hostTools?: SidebarHostTools;
+  standaloneRemote?: boolean;
   remote?: RemoteSidebarOptions;
   onChangePreferences: (updater: (current: UiPreferences) => UiPreferences) => void;
   onAddAnalyzer: (choiceOrName: AnalyzerLibraryChoice | string, backend?: DecoderBackendKind) => void;
@@ -10122,8 +10468,9 @@ export function RightSidebar({
 }) {
   const { t: panelsT } = useTranslation("panels");
   const { t: settingsT } = useTranslation("settings");
-  const panelOptions = { showAdvanced: preferences.showAdvancedPanel, remote: Boolean(remote || currentRemoteRuntime()) };
-  const activePanel = remote && selectedPanel && !getSidebarPanelAllowed(selectedPanel, session, panelOptions).isSelectable ? undefined : selectedPanel;
+  const isStandaloneRemote = Boolean(standaloneRemote || currentRemoteRuntime());
+  const panelOptions = { showAdvanced: preferences.showAdvancedPanel, remote: isStandaloneRemote };
+  const activePanel = isStandaloneRemote && selectedPanel && !getSidebarPanelAllowed(selectedPanel, session, panelOptions).isSelectable ? undefined : selectedPanel;
   const resizeHandleRef = useRef<HTMLDivElement | null>(null);
   const resizeDragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const resizeListenersCleanupRef = useRef<(() => void) | null>(null);
@@ -10197,6 +10544,7 @@ export function RightSidebar({
             availableAnalyzers={availableAnalyzers}
             devices={devices}
             hostTools={hostTools}
+            standaloneRemote={isStandaloneRemote}
             remote={remote}
             onChangePreferences={onChangePreferences}
             onAddAnalyzer={onAddAnalyzer}
@@ -10267,6 +10615,7 @@ function SidebarPanelContent({
   availableAnalyzers,
   devices,
   hostTools,
+  standaloneRemote = false,
   remote,
   onChangePreferences,
   onAddAnalyzer,
@@ -10293,6 +10642,7 @@ function SidebarPanelContent({
   availableAnalyzers: AnalyzerLibraryChoice[];
   devices: DeviceInfo[];
   hostTools?: SidebarHostTools;
+  standaloneRemote?: boolean;
   remote?: RemoteSidebarOptions;
   onChangePreferences: (updater: (current: UiPreferences) => UiPreferences) => void;
   onAddAnalyzer: (choiceOrName: AnalyzerLibraryChoice | string, backend?: DecoderBackendKind) => void;
@@ -10423,11 +10773,18 @@ function SidebarPanelContent({
           onChange={(notes) => onUpdateSession((current) => ({ ...current, notes }))}
         />
       )}
-      {panel === "mcp" && !remote && <McpSettingsPanel />}
-      {panel === "remote" && !remote && <RemoteSettingsPanel />}
+      {panel === "mcp" && !standaloneRemote && <McpSettingsPanel />}
+      {panel === "remote" && !standaloneRemote && (
+        <RemoteSettingsPanel
+          initialTab={hostTools?.desktopRemoteClient?.initialTab}
+          connectedHosts={hostTools?.desktopRemoteClient?.connectedHosts}
+          onConnectedInWindow={hostTools?.desktopRemoteClient?.onConnectedInWindow}
+          onDisconnectHost={hostTools?.desktopRemoteClient?.onDisconnectHost}
+        />
+      )}
       {panel === "advanced" && hostTools && (
         <AdvancedOptionsPanel
-          showHostLogging={!remote}
+          showHostLogging={!standaloneRemote}
           diagnostics={{
             captureBytes: session?.summary?.bytes ?? 0,
             memoryBufferBytes: session?.memoryUsage?.buffer_bytes ?? 0,
@@ -12171,7 +12528,7 @@ function AnalyzersPanel({
 
   async function copyAnalyzerData() {
     if (copyBusy) return;
-    const browser = Boolean(currentRemoteRuntime());
+    const browser = Boolean(remoteRuntimeForSession(session.id));
     setCopyBusy(true);
     try {
       const rows: string[] = [];
@@ -12233,7 +12590,7 @@ function AnalyzersPanel({
     if (!analyzer || (!remote && Math.max(analyzer.decodedFrameCount, analyzer.decodedFrames.length) === 0)) return;
     try {
       const filename = `${safeExportFileName(session.name || "capture")}-${safeExportFileName(analyzer.name || analyzer.type)}.${format}`;
-      if (currentRemoteRuntime()) {
+      if (remoteRuntimeForSession(session.id)) {
         const settings = analyzerDecodeSettings(analyzer, session.analyzers);
         if (!settings) return;
         const request = { analyzer_id: analyzer.id, analyzer_name: analyzer.name, backend: analyzer.decoderBackend,
@@ -12249,7 +12606,17 @@ function AnalyzersPanel({
         );
         if (!decodedFrames.length) return;
         const text = analyzerExportText({ ...analyzer, decodedFrames }, sampleRateHz, format);
-        saveBrowserFile(new Blob([text], { type: "text/plain;charset=utf-8" }), filename);
+        if (isTauriRuntime()) {
+          const path = await saveDialog({
+            defaultPath: filename,
+            filters: [{ name: format.toUpperCase(), extensions: [format] }],
+          });
+          if (!path) return;
+          await writeTextFile(path, text);
+          onUpdateSession((current) => ({ ...current, message: i18n.t("status:analyzerExported", { format: format.toUpperCase() }) }));
+        } else {
+          saveBrowserFile(new Blob([text], { type: "text/plain;charset=utf-8" }), filename);
+        }
         return;
       }
       let analyzerForExport = analyzer;

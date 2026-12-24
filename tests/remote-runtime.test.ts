@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { RemoteRuntime } from "../src/lib/remoteRuntime.ts";
+import {
+  activeRemoteRuntime,
+  currentRemoteRuntime,
+  remoteDeviceKey,
+  RemoteRuntime,
+  remoteRuntimeForDevice,
+  remoteRuntimeForSession,
+  remoteSessionKey,
+  setActiveDesktopRemoteRuntime,
+} from "../src/lib/remoteRuntime.ts";
 
 function viewportFixture(context: TestContext, nextCapture = "usb-1") {
   const runtime = new RemoteRuntime({
@@ -146,4 +155,91 @@ test("multi-browser session control, hardware locks, and client rename stay sync
   await runtime.claimControl("demo");
   assert.equal(runtime.controls("demo"), true);
   assert.equal(runtime.controllerOf("demo")?.id, "bob");
+});
+
+test("mixed desktop mode namespaces multiple remote hosts without colliding with local sessions", async (context) => {
+  const hostCalls: { host: string; path: string; body?: unknown }[] = [];
+  const makeTransport = (host: string) => ({
+    async request(path: string, body?: unknown) {
+      hostCalls.push({ host, path, body });
+      if (path === "/sessions") {
+        return Response.json({
+          sessions: [
+            {
+              id: "demo",
+              capture: { session_id: "demo", capture_id: `cap-${host}`, data_revision: "1" },
+              owned: false,
+              controlled_by_me: true,
+              controller: { id: "c1", name: "Desktop" },
+            },
+          ],
+          captures: [],
+          clients: [{ id: "c1", name: "Desktop", online: true }],
+          hardware_busy: [
+            { device_id: "saleae-0", job_id: "j1", session_id: "demo", client_id: "other", client_name: "Lab" },
+          ],
+        });
+      }
+      if (path === "/devices") {
+        return Response.json([{ id: "saleae-0", label: `Saleae (${host})`, ready: true }]);
+      }
+      if (path === "/sessions/demo/snapshot") {
+        return Response.json({
+          context: { session_id: "demo", capture_id: `cap-${host}`, data_revision: "1", annotation_revision: "0", annotation_count: "0" },
+          annotations: [],
+        });
+      }
+      if (path === "/sessions/demo/presentation") {
+        return Response.json({ revision: "1", value: (body as { value: unknown }).value });
+      }
+      throw new Error(`Unexpected ${host} request: ${path}`);
+    },
+  });
+
+  const hostA = new RemoteRuntime(
+    { client: { id: "c1", name: "Desktop" }, share_mode: "public_view", can_capture: true, can_edit: true },
+    { hostId: "rh-a", origin: "http://192.168.1.10:10532", hostLabel: "192.168.1.10:10532", transport: makeTransport("A"), namespaced: true },
+  );
+  const hostB = new RemoteRuntime(
+    { client: { id: "c1", name: "Desktop" }, share_mode: "public_view", can_capture: true, can_edit: true },
+    { hostId: "rh-b", origin: "http://192.168.1.20:10532", hostLabel: "192.168.1.20:10532", transport: makeTransport("B"), namespaced: true },
+  );
+  context.after(() => {
+    hostA.dispose();
+    hostB.dispose();
+  });
+
+  // Mixed-mode desktop hosts never overwrite standalone currentRemoteRuntime()
+  assert.equal(currentRemoteRuntime(), null);
+  assert.equal(remoteRuntimeForSession("demo"), null);
+  assert.equal(remoteRuntimeForDevice("saleae-0"), null);
+
+  const listA = await hostA.list();
+  const listB = await hostB.list();
+  const uiSessionA = remoteSessionKey("rh-a", "demo");
+  const uiSessionB = remoteSessionKey("rh-b", "demo");
+  assert.equal(listA.sessions[0].id, uiSessionA);
+  assert.equal(listB.sessions[0].id, uiSessionB);
+  assert.equal(remoteRuntimeForSession(uiSessionA), hostA);
+  assert.equal(remoteRuntimeForSession(uiSessionB), hostB);
+
+  const devsA = await hostA.devices();
+  const uiDevA = remoteDeviceKey("rh-a", "saleae-0");
+  assert.equal(devsA[0].id, uiDevA);
+  assert.equal(remoteRuntimeForDevice(uiDevA), hostA);
+  assert.equal(hostA.deviceBusyByOther(uiDevA)?.client_name, "Lab");
+
+  // Snapshot returns UI-namespaced session_id; outgoing presentation strips prefix back to wire "demo"
+  const snapA = await hostA.snapshot(uiSessionA);
+  assert.equal(snapA.context.session_id, uiSessionA);
+  await hostA.writePresentation(snapA, { name: "Renamed", notes: "", layout: { labels: [], order: [], heights: [], hidden: [], manual: false, analog_channels: [], analog_sample_rate_hz: 0 } });
+  const presCall = hostCalls.find((c) => c.host === "A" && c.path === "/sessions/demo/presentation");
+  assert.ok(presCall);
+  assert.equal((presCall.body as { capture: { session_id: string } }).capture.session_id, "demo");
+
+  // Active remote tracking for session-less catalog/HLA queries
+  setActiveDesktopRemoteRuntime(hostB);
+  assert.equal(activeRemoteRuntime(), hostB);
+  setActiveDesktopRemoteRuntime(null);
+  assert.equal(activeRemoteRuntime(), null);
 });

@@ -9,5 +9,8 @@
   "refresh": "Refresh",
   "serialNumber": "S/N {{serial}}",
   "tryDemoDevice": "Try a demo Logic device",
-  "usbBusAddress": "USB bus {{bus}}, address {{address}}"
+  "usbBusAddress": "USB bus {{bus}}, address {{address}}",
+  "connectRemoteHost": "Connect to Remote Host",
+  "connectRemoteHint": "Connect directly to a SigPilot host over LAN or VPN alongside local USB devices.",
+  "localDevicesHeading": "Local Devices"
 }

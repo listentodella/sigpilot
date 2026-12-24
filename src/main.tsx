@@ -3,7 +3,9 @@ import ReactDOM from "react-dom/client";
 // Initialises i18next (and applies the persisted locale) before the first render.
 import "./i18n";
 import App from "./App";
+import { DesktopRemoteWindow } from "./components/DesktopRemoteWindow";
 import "./styles.css";
+import "./remote.css";
 import { installConsoleCapture, setLogLevel } from "./lib/logger";
 import { loadUiPreferences } from "./lib/preferences";
 
@@ -24,9 +26,11 @@ async function mountApp() {
     }
   }
 
+  const remoteUrl = new URLSearchParams(window.location.search).get("remoteUrl");
+
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <App />
+      {remoteUrl ? <DesktopRemoteWindow initialUrl={remoteUrl} /> : <App />}
     </React.StrictMode>,
   );
 }

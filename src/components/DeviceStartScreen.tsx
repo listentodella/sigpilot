@@ -1,9 +1,17 @@
 import type { TFunction } from "i18next";
-import { Download, RefreshCw, Usb } from "lucide-react";
+import { Download, Globe, RefreshCw, Usb } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import devicePattern from "../assets/start-screen/device-pattern.png";
 import { DeviceInfo } from "../lib/api";
+import type { RemoteRuntime } from "../lib/remoteRuntime";
+import { RemoteConnectForm, type ConnectedDesktopRemoteSummary } from "./RemoteConnectForm";
 import { UsbSpeedIcon, usbSpeedFromLinkSpeed, usbSpeedLabel } from "./UsbSpeedIcon";
+
+export interface DesktopRemoteStartOptions {
+  connectedHosts: Array<ConnectedDesktopRemoteSummary & { devices: DeviceInfo[] }>;
+  onConnectedInWindow: (runtime: RemoteRuntime) => void;
+  onDisconnectHost: (hostId: string) => void;
+}
 
 interface DeviceStartScreenProps {
   busy: boolean;
@@ -15,6 +23,7 @@ interface DeviceStartScreenProps {
   onSelectDevice: (deviceId: string) => void;
   onRequestDevice?: () => void | Promise<void>;
   showCaptureImport?: boolean;
+  desktopRemoteClient?: DesktopRemoteStartOptions;
 }
 
 export function DeviceStartScreen({
@@ -27,20 +36,27 @@ export function DeviceStartScreen({
   onSelectDevice,
   onRequestDevice,
   showCaptureImport = true,
+  desktopRemoteClient,
 }: DeviceStartScreenProps) {
-  const { t } = useTranslation("start");
+  const { t } = useTranslation(["start", "remote"]);
   const physicalDevices = devices.filter((device) => device.kind === "Usb");
   const demoDevices = devices.filter((device) => device.kind === "Fake");
   const selectedDemo = demoDevices.find((device) => device.id === selectedDevice) ?? demoDevices[0];
 
   return (
     <div className="sessionPlaceholder">
-      <div className="devicePrompts single">
+      <div className={`devicePrompts ${desktopRemoteClient ? "dual" : "single"}`}>
         <DevicePromptCard imageSrc={devicePattern}>
+          {desktopRemoteClient && (
+            <div className="devicePromptHeader">
+              <Usb size={15} />
+              <span>{t("start:localDevicesHeading")}</span>
+            </div>
+          )}
           <DeviceList
             busy={busy}
             devices={physicalDevices}
-            emptyLabel={t("noDeviceDetected")}
+            emptyLabel={t("start:noDeviceDetected")}
             onRefreshDevices={onRefreshDevices}
             onCreateSessionWithDevice={onCreateSessionWithDevice}
             onSelectDevice={onSelectDevice}
@@ -57,21 +73,76 @@ export function DeviceStartScreen({
               }}
               type="button"
             >
-              {t("tryDemoDevice")}
+              {t("start:tryDemoDevice")}
             </button>
           )}
         </DevicePromptCard>
+
+        {desktopRemoteClient && (
+          <section className="devicePrompt remoteStartPrompt">
+            <div className="devicePromptContent remoteStartContent">
+              <div className="devicePromptHeader">
+                <Globe size={15} />
+                <span>{t("start:connectRemoteHost")}</span>
+              </div>
+              <p className="remoteStartSubtitle">{t("start:connectRemoteHint")}</p>
+
+              {desktopRemoteClient.connectedHosts.some((host) => host.devices.length > 0) && (
+                <div className="remoteStartDeviceGroups">
+                  {desktopRemoteClient.connectedHosts.map((host) =>
+                    host.devices.length === 0 ? null : (
+                      <div key={host.hostId} className="remoteStartDeviceGroup">
+                        <div className="remoteStartHostTitle">
+                          <span className={`remoteStatusDot ${host.online ? "online" : "offline"}`} />
+                          <span>{host.hostLabel}</span>
+                        </div>
+                        <div className="realDeviceList">
+                          {host.devices.map((device) => (
+                            <button
+                              className={`realDeviceOption ${device.id === selectedDevice ? "selected" : ""}`}
+                              disabled={busy || !host.online}
+                              key={device.id}
+                              onClick={() => {
+                                onSelectDevice(device.id);
+                                onCreateSessionWithDevice(device.id);
+                              }}
+                              title={`${host.hostLabel} · ${device.label}`}
+                              type="button"
+                            >
+                              <Globe size={14} />
+                              <span className="realDeviceName">{device.label}</span>
+                              <span className={`realDeviceStatus ${device.ready ? "ready" : ""}`}>
+                                {device.ready ? t("start:deviceReady") : t("start:deviceFound")}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ),
+                  )}
+                </div>
+              )}
+
+              <RemoteConnectForm
+                primaryMode="current-window"
+                connectedHosts={desktopRemoteClient.connectedHosts}
+                onConnectedInWindow={desktopRemoteClient.onConnectedInWindow}
+                onDisconnectHost={desktopRemoteClient.onDisconnectHost}
+              />
+            </div>
+          </section>
+        )}
       </div>
 
       {showCaptureImport && <div className="loadCaptureFile">
-        <div className="loadCaptureTitle">{t("loadCaptureFile")}</div>
+        <div className="loadCaptureTitle">{t("start:loadCaptureFile")}</div>
         <div className="fileChooser">
           <div className="dragDrop">
             <Download size={16} />
-            {t("dragDropHere")}
+            {t("start:dragDropHere")}
           </div>
           <button className="saleaePrimaryButton" onClick={onOpenCapture} type="button">
-            {t("chooseFile")}
+            {t("start:chooseFile")}
           </button>
         </div>
       </div>}

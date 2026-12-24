@@ -1,19 +1,22 @@
 import type {
   AnalyzerDecodeBatchRequest, AnalyzerDecodeFrameSliceRequest, AnalyzerDecodeFrameSliceResult,
   AnalyzerFrameTableRequest, AnalyzerFrameTableWindow, CaptureCallbacks, CaptureMemoryUsage, CaptureProgress,
-  CaptureSettings, CaptureSummary, CaptureTriggerMetadata, DemoAnalyzerSettings,
-  GraphFrameRequest, HlaExtensionMetadata, OpenCaptureResult, SaleaeSessionMetadata, SessionView, SigrokDecoderCatalog,
+  CaptureSettings, CaptureSummary, CaptureTriggerMetadata, DemoAnalyzerSettings, DeviceInfo,
+  GraphFrameRequest, HardwareCaptureCapabilities, HlaExtensionMetadata, OpenCaptureResult, PwmConfiguration, PwmSettings,
+  SaleaeAnalyzerMetadata, SaleaeSessionMetadata, SessionView, SigrokDecoderCatalog,
   SigrokDecoderCatalogItem, TrimCaptureRequest, ViewIntent, ViewLimits,
 } from "./api";
 import type { UiExtensionPackage } from "./extensions";
+import type { CapturePresentation, PresentationStatus } from "./presentation";
 import type { ProtocolTriggerConfig } from "./protocolTrigger";
 import {
+  browserRemoteTransport,
+  closeDesktopRemoteHost,
   RemoteError,
   remoteId,
-  remoteJson,
-  remoteRequest,
   saveRemoteDisplayName,
   sessionPath,
+  writeDesktopBinaryFile,
   type RemoteClient,
   type RemoteConnection,
   type RemoteControlRequest,
@@ -21,8 +24,9 @@ import {
   type RemoteJob,
   type RemoteSessionController,
   type RemoteSessions,
+  type RemoteTransport,
 } from "./remote.ts";
-import type { CaptureRef, WorkbenchEvent, WorkbenchSnapshot } from "./workbench";
+import type { AnnotationOperation, AnnotationResult, CaptureRef, WorkbenchEvent, WorkbenchSnapshot } from "./workbench";
 
 export type RemoteEvent =
   | { kind: "workbench_event"; event: WorkbenchEvent }
@@ -63,10 +67,95 @@ interface RemoteCatalogEntry {
   native: SigrokDecoderCatalogItem | null;
 }
 
+export interface RemoteHostEndpoint {
+  hostId: string;
+  origin: string;
+  hostLabel: string;
+  transport: RemoteTransport;
+  /** True in mixed desktop mode (local + remote tabs in one window). False in standalone browser / dedicated remote window. */
+  namespaced?: boolean;
+}
+
+const REMOTE_SESSION_PREFIX = "rhost:";
+const REMOTE_DEVICE_PREFIX = "rdev:";
+
+export function remoteSessionKey(hostId: string, rawSessionId: string): string {
+  return `${REMOTE_SESSION_PREFIX}${hostId}:${rawSessionId}`;
+}
+
+export function parseRemoteSessionKey(uiSessionId?: string | null): { hostId: string; sessionId: string } | null {
+  if (!uiSessionId || !uiSessionId.startsWith(REMOTE_SESSION_PREFIX)) return null;
+  const rest = uiSessionId.slice(REMOTE_SESSION_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  return { hostId: rest.slice(0, sep), sessionId: rest.slice(sep + 1) };
+}
+
+export function isRemoteSessionId(uiSessionId?: string | null): boolean {
+  return parseRemoteSessionKey(uiSessionId) !== null;
+}
+
+export function remoteDeviceKey(hostId: string, rawDeviceId: string): string {
+  return `${REMOTE_DEVICE_PREFIX}${hostId}:${rawDeviceId}`;
+}
+
+export function parseRemoteDeviceKey(uiDeviceId?: string | null): { hostId: string; deviceId: string } | null {
+  if (!uiDeviceId || !uiDeviceId.startsWith(REMOTE_DEVICE_PREFIX)) return null;
+  const rest = uiDeviceId.slice(REMOTE_DEVICE_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  return { hostId: rest.slice(0, sep), deviceId: rest.slice(sep + 1) };
+}
+
+export function isRemoteDeviceId(uiDeviceId?: string | null): boolean {
+  return parseRemoteDeviceKey(uiDeviceId) !== null;
+}
+
 let active: RemoteRuntime | null = null;
+const desktopHosts = new Map<string, RemoteRuntime>();
+let activeDesktopRemote: RemoteRuntime | null = null;
+
+/** Returns the standalone remote runtime (browser web.html or dedicated Plan A desktop remote window). Null in main mixed desktop window. */
 export const currentRemoteRuntime = () => active;
+
+/** Resolves the RemoteRuntime owning a given UI session ID (standalone runtime or mixed-mode desktop host). */
+export function remoteRuntimeForSession(sessionId?: string | null): RemoteRuntime | null {
+  if (active) return active;
+  const parsed = parseRemoteSessionKey(sessionId);
+  return parsed ? desktopHosts.get(parsed.hostId) ?? null : null;
+}
+
+/** Resolves the RemoteRuntime owning a given UI device ID (standalone runtime or mixed-mode desktop host). */
+export function remoteRuntimeForDevice(deviceId?: string | null): RemoteRuntime | null {
+  if (active) return active;
+  const parsed = parseRemoteDeviceKey(deviceId);
+  return parsed ? desktopHosts.get(parsed.hostId) ?? null : null;
+}
+
+/** Tracks which mixed-mode remote host corresponds to the currently focused tab (for session-less analyzer catalog / HLA queries). */
+export function setActiveDesktopRemoteRuntime(runtime: RemoteRuntime | null) {
+  activeDesktopRemote = runtime;
+}
+
+/** Returns the active remote runtime for session-less calls (standalone runtime, or active tab's remote host in mixed desktop mode). */
+export function activeRemoteRuntime(): RemoteRuntime | null {
+  return active ?? activeDesktopRemote;
+}
+
+export function listDesktopRemoteRuntimes(): RemoteRuntime[] {
+  return Array.from(desktopHosts.values());
+}
+
 export const hasWorkbenchRuntime = () => active !== null || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window);
 export const workbenchRequestId = () => typeof crypto.randomUUID === "function" ? crypto.randomUUID() : remoteId();
+
+function isNativeFilesystemPath(filename: string): boolean {
+  return filename.startsWith("/") || /^[A-Za-z]:[\\/]/.test(filename) || filename.startsWith("\\\\");
+}
+
+function isTauriEnvironment(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
 
 export function saveBrowserFile(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
@@ -108,6 +197,11 @@ export class RemoteCaptureCancelled extends Error {}
 
 export class RemoteRuntime {
   readonly connection: RemoteConnection;
+  readonly hostId: string | null;
+  readonly origin: string | null;
+  readonly hostLabel: string | null;
+  readonly namespaced: boolean;
+  private readonly transport: RemoteTransport;
   private readonly controller = new AbortController();
   private readonly references = new Map<string, CaptureRef>();
   private readonly pendingReferences = new Map<string, Promise<CaptureRef>>();
@@ -123,16 +217,114 @@ export class RemoteRuntime {
   private readonly jobs = new Map<string, string>();
   private catalogRequest: Promise<RemoteCatalogEntry[]> | null = null;
 
-  constructor(connection: RemoteConnection) {
+  constructor(connection: RemoteConnection, endpoint?: RemoteHostEndpoint) {
     this.connection = connection;
+    this.hostId = endpoint?.hostId ?? null;
+    this.origin = endpoint?.origin ?? null;
+    this.hostLabel = endpoint?.hostLabel ?? null;
+    this.namespaced = Boolean(endpoint?.namespaced && endpoint.hostId);
+    this.transport = endpoint?.transport ?? browserRemoteTransport;
     this.clientsList = [connection.client];
-    active = this;
+    if (this.namespaced && this.hostId) {
+      desktopHosts.set(this.hostId, this);
+    } else {
+      active = this;
+    }
   }
 
   dispose() {
     this.controller.abort();
     this.listeners.clear();
     if (active === this) active = null;
+    if (activeDesktopRemote === this) activeDesktopRemote = null;
+    if (this.namespaced && this.hostId && desktopHosts.get(this.hostId) === this) {
+      desktopHosts.delete(this.hostId);
+    }
+    if (this.hostId && isTauriEnvironment()) {
+      void closeDesktopRemoteHost(this.hostId).catch(() => undefined);
+    }
+  }
+
+  toUiSessionId(wireSessionId: string): string {
+    if (!this.namespaced || !this.hostId) return wireSessionId;
+    if (wireSessionId.startsWith(`${REMOTE_SESSION_PREFIX}${this.hostId}:`)) return wireSessionId;
+    return remoteSessionKey(this.hostId, wireSessionId);
+  }
+
+  toWireSessionId(uiSessionId: string): string {
+    if (!this.namespaced || !this.hostId) return uiSessionId;
+    const parsed = parseRemoteSessionKey(uiSessionId);
+    if (parsed && parsed.hostId === this.hostId) return parsed.sessionId;
+    return uiSessionId;
+  }
+
+  toUiDeviceId(wireDeviceId: string): string {
+    if (!this.namespaced || !this.hostId) return wireDeviceId;
+    if (wireDeviceId.startsWith(`${REMOTE_DEVICE_PREFIX}${this.hostId}:`)) return wireDeviceId;
+    return remoteDeviceKey(this.hostId, wireDeviceId);
+  }
+
+  toWireDeviceId(uiDeviceId: string): string {
+    if (!this.namespaced || !this.hostId) return uiDeviceId;
+    const parsed = parseRemoteDeviceKey(uiDeviceId);
+    if (parsed && parsed.hostId === this.hostId) return parsed.deviceId;
+    return uiDeviceId;
+  }
+
+  private wireSessionPath(uiSessionId: string, suffix: string): string {
+    return sessionPath(this.toWireSessionId(uiSessionId), suffix);
+  }
+
+  private rewriteCaptureRefToUi(ref: CaptureRef): CaptureRef {
+    if (!this.namespaced) return ref;
+    return { ...ref, session_id: this.toUiSessionId(ref.session_id) };
+  }
+
+  private rewriteWorkbenchEvent(event: WorkbenchEvent): WorkbenchEvent {
+    if (!this.namespaced) return event;
+    switch (event.kind) {
+      case "session_released":
+        return { ...event, session_id: this.toUiSessionId(event.session_id) };
+      case "annotations_changed":
+        return {
+          ...event,
+          result: {
+            ...event.result,
+            capture: this.rewriteCaptureRefToUi(event.result.capture),
+          },
+        };
+      default:
+        return { ...event, capture: this.rewriteCaptureRefToUi(event.capture) };
+    }
+  }
+
+  private rewriteEvent(event: RemoteEvent): RemoteEvent {
+    if (!this.namespaced) return event;
+    switch (event.kind) {
+      case "workbench_event":
+        return { kind: "workbench_event", event: this.rewriteWorkbenchEvent(event.event) };
+      case "capture_updated":
+        return {
+          kind: "capture_updated",
+          update: {
+            ...event.update,
+            session_id: this.toUiSessionId(event.update.session_id),
+          },
+        };
+      case "capture_progress":
+      case "capture_triggered":
+      case "capture_started":
+      case "capture_finished":
+      case "capture_imported":
+      case "capture_closed":
+      case "capture_changed":
+      case "session_control_changed":
+      case "control_requested":
+      case "control_request_denied":
+        return { ...event, session_id: this.toUiSessionId(event.session_id) };
+      default:
+        return event;
+    }
   }
 
   subscribe(listener: (event: RemoteEvent) => void) {
@@ -161,14 +353,15 @@ export class RemoteRuntime {
     let sequence = "0";
     while (!signal.aborted) {
       try {
-        const next = await remoteJson<PollResult>("/events", { after: sequence }, signal);
+        const next = await this.request<PollResult>("/events", { after: sequence });
         if (signal.aborted) return;
         sequence = next.sequence;
         onOnline(true);
         if (next.resync || next.events.length === 0) {
           for (const listener of this.listeners) listener({ kind: "resync_required" });
         }
-        for (const event of next.events) {
+        for (const rawEvent of next.events) {
+          const event = this.rewriteEvent(rawEvent);
           if (event.kind === "session_control_changed") {
             this.applyControlUpdate(event.session_id, event.controller, event.pending_request);
           }
@@ -186,12 +379,68 @@ export class RemoteRuntime {
     }
   }
 
-  request<T>(path: string, body?: unknown): Promise<T> {
-    return remoteJson<T>(path, body, this.controller.signal);
+  rawRequest(path: string, body?: unknown, raw = false): Promise<Response> {
+    return this.transport.request(path, body, this.controller.signal, raw);
+  }
+
+  async request<T>(path: string, body?: unknown): Promise<T> {
+    return (await this.rawRequest(path, body)).json();
+  }
+
+  async devices(): Promise<DeviceInfo[]> {
+    const list = await this.request<DeviceInfo[]>("/devices");
+    if (!this.namespaced) return list;
+    return list.map((device) => ({
+      ...device,
+      id: this.toUiDeviceId(device.id),
+    }));
+  }
+
+  capabilities(deviceId: string): Promise<HardwareCaptureCapabilities> {
+    return this.request<HardwareCaptureCapabilities>(
+      `/devices/${encodeURIComponent(this.toWireDeviceId(deviceId))}/capabilities`,
+    );
+  }
+
+  prepareDevice(deviceId: string): Promise<void> {
+    return this.request<void>(
+      `/devices/${encodeURIComponent(this.toWireDeviceId(deviceId))}/configure`,
+      { kind: "prepare" },
+    );
+  }
+
+  configurePwm(deviceId: string, settings: PwmSettings): Promise<PwmConfiguration> {
+    return this.request<PwmConfiguration>(
+      `/devices/${encodeURIComponent(this.toWireDeviceId(deviceId))}/configure`,
+      { kind: "pwm", settings },
+    );
   }
 
   async list(): Promise<RemoteSessions> {
-    const listing = await this.request<RemoteSessions>("/sessions");
+    const rawListing = await this.request<RemoteSessions>("/sessions");
+    const listing: RemoteSessions = !this.namespaced
+      ? rawListing
+      : {
+          ...rawListing,
+          sessions: rawListing.sessions.map((session) => ({
+            ...session,
+            id: this.toUiSessionId(session.id),
+            capture: this.rewriteCaptureRefToUi(session.capture),
+          })),
+          captures: rawListing.captures.map((job) => ({
+            ...job,
+            session_id: this.toUiSessionId(job.session_id),
+            settings: job.settings
+              ? { ...job.settings, device_id: this.toUiDeviceId(job.settings.device_id) }
+              : undefined,
+          })),
+          hardware_busy: rawListing.hardware_busy?.map((lock) => ({
+            ...lock,
+            session_id: this.toUiSessionId(lock.session_id),
+            device_id: lock.device_id ? this.toUiDeviceId(lock.device_id) : lock.device_id,
+          })),
+        };
+
     const activeIds = new Set<string>();
     for (const session of listing.sessions) {
       activeIds.add(session.id);
@@ -268,7 +517,7 @@ export class RemoteRuntime {
 
   async claimControl(id: string) {
     const result = await this.request<{ ok: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
-      sessionPath(id, "control/claim"),
+      this.wireSessionPath(id, "control/claim"),
       {},
     );
     this.applyControlUpdate(
@@ -281,7 +530,7 @@ export class RemoteRuntime {
 
   async requestControl(id: string) {
     const result = await this.request<{ ok: boolean; granted: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
-      sessionPath(id, "control/request"),
+      this.wireSessionPath(id, "control/request"),
       {},
     );
     this.applyControlUpdate(
@@ -294,7 +543,7 @@ export class RemoteRuntime {
 
   async respondControlRequest(id: string, approve: boolean, requesterId?: string) {
     const result = await this.request<{ ok: boolean; approved: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
-      sessionPath(id, "control/respond"),
+      this.wireSessionPath(id, "control/respond"),
       requesterId ? { approve, requester_id: requesterId } : { approve },
     );
     this.applyControlUpdate(
@@ -307,7 +556,7 @@ export class RemoteRuntime {
 
   async transferControl(id: string, targetClientId: string) {
     const result = await this.request<{ ok: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
-      sessionPath(id, "control/transfer"),
+      this.wireSessionPath(id, "control/transfer"),
       { target_client_id: targetClientId },
     );
     this.applyControlUpdate(
@@ -320,17 +569,83 @@ export class RemoteRuntime {
 
   async releaseControl(id: string) {
     const result = await this.request<{ ok: boolean; control: { controller_id: string | null; controller_name: string | null; pending_request: RemoteControlRequest | null } }>(
-      sessionPath(id, "control/release"),
+      this.wireSessionPath(id, "control/release"),
       {},
     );
     this.applyControlUpdate(id, null, null);
     return result;
   }
 
-  async snapshot(id: string) {
-    const value = await this.request<WorkbenchSnapshot>(sessionPath(id, "snapshot"));
+  async snapshot(id: string): Promise<WorkbenchSnapshot> {
+    const raw = await this.request<WorkbenchSnapshot>(this.wireSessionPath(id, "snapshot"));
+    const value: WorkbenchSnapshot = !this.namespaced
+      ? raw
+      : {
+          ...raw,
+          context: { ...raw.context, session_id: this.toUiSessionId(raw.context.session_id) },
+        };
     this.references.set(id, value.context);
     return value;
+  }
+
+  async replaceAnalyzers(snapshot: WorkbenchSnapshot, analyzers: SaleaeAnalyzerMetadata[]): Promise<{ capture: CaptureRef; config_revision: string }> {
+    const { session_id } = snapshot.context;
+    const request = {
+      capture: this.captureRef(snapshot.context),
+      expected_config_revision: snapshot.context.config_revision,
+      request_id: workbenchRequestId(),
+      analyzers,
+    };
+    const result = await this.request<{ capture: CaptureRef; config_revision: string }>(
+      this.wireSessionPath(session_id, "analysis/configuration"),
+      request,
+    );
+    return { ...result, capture: this.rewriteCaptureRefToUi(result.capture) };
+  }
+
+  async applyAnnotations(snapshot: WorkbenchSnapshot, operations: AnnotationOperation[]): Promise<AnnotationResult> {
+    const { session_id } = snapshot.context;
+    const request = {
+      capture: this.captureRef(snapshot.context),
+      expected_annotation_revision: snapshot.context.annotation_revision,
+      request_id: workbenchRequestId(),
+      preview: false,
+      operations,
+    };
+    const result = await this.request<AnnotationResult>(
+      this.wireSessionPath(session_id, "annotations"),
+      request,
+    );
+    return { ...result, capture: this.rewriteCaptureRefToUi(result.capture) };
+  }
+
+  async undoAnnotations(snapshot: WorkbenchSnapshot): Promise<AnnotationResult> {
+    const { session_id } = snapshot.context;
+    const request = {
+      capture: this.captureRef(snapshot.context),
+      expected_annotation_revision: snapshot.context.annotation_revision,
+      batch_id: snapshot.undo_batch_id,
+      request_id: workbenchRequestId(),
+      preview: false,
+    };
+    const result = await this.request<AnnotationResult>(
+      this.wireSessionPath(session_id, "undo"),
+      request,
+    );
+    return { ...result, capture: this.rewriteCaptureRefToUi(result.capture) };
+  }
+
+  async writePresentation(snapshot: WorkbenchSnapshot, value: CapturePresentation): Promise<PresentationStatus> {
+    const { session_id } = snapshot.context;
+    const request = {
+      capture: this.captureRef(snapshot.context),
+      expected_revision: snapshot.presentation?.revision ?? "0",
+      value,
+    };
+    return this.request<PresentationStatus>(
+      this.wireSessionPath(session_id, "presentation"),
+      request,
+    );
   }
 
   private forgetReference(id: string) {
@@ -343,8 +658,9 @@ export class RemoteRuntime {
     if (stored) return stored;
     const pending = this.pendingReferences.get(id);
     if (pending) return pending;
-    const request: Promise<CaptureRef> = this.request<CaptureRef>(sessionPath(id, "context"))
-      .then((reference) => {
+    const request: Promise<CaptureRef> = this.request<CaptureRef>(this.wireSessionPath(id, "context"))
+      .then((raw) => {
+        const reference = this.rewriteCaptureRefToUi(raw);
         if (this.pendingReferences.get(id) === request && !this.references.has(id)) this.references.set(id, reference);
         return reference;
       })
@@ -357,11 +673,11 @@ export class RemoteRuntime {
 
   async captureRequest<T>(id: string, endpoint: string, fields: object): Promise<T> {
     const capture = await this.reference(id);
-    return this.request<T>(sessionPath(id, endpoint), { ...fields, capture: this.captureRef(capture) });
+    return this.request<T>(this.wireSessionPath(id, endpoint), { ...fields, capture: this.captureRef(capture) });
   }
 
   private captureRef({ session_id, capture_id, data_revision }: CaptureRef) {
-    return { session_id, capture_id, data_revision };
+    return { session_id: this.toWireSessionId(session_id), capture_id, data_revision };
   }
 
   private async viewportRequest<T>(id: string, retryable: boolean, send: (capture: CaptureRef) => Promise<T>): Promise<T> {
@@ -380,12 +696,12 @@ export class RemoteRuntime {
 
   frame(id: string, request: GraphFrameRequest) {
     return this.viewportRequest(id, !request.view || request.view.kind === "keep_current", async (capture) =>
-      (await remoteRequest(sessionPath(id, "frame"), { capture, request }, this.controller.signal)).arrayBuffer());
+      (await this.rawRequest(this.wireSessionPath(id, "frame"), { capture, request })).arrayBuffer());
   }
 
   view(id: string, action: { kind: "gesture"; intent: ViewIntent } | { kind: "limits"; limits: ViewLimits }) {
     return this.viewportRequest(id, action.kind === "limits", (capture) =>
-      this.request<SessionView>(sessionPath(id, "view"), { capture, action }));
+      this.request<SessionView>(this.wireSessionPath(id, "view"), { capture, action }));
   }
 
   private async readAnalysis<T>(path: string, body?: object): Promise<T> {
@@ -402,7 +718,7 @@ export class RemoteRuntime {
 
   private async queryAnalysis<T>(id: string, query: object): Promise<T> {
     const capture = this.captureRef(await this.reference(id));
-    return this.readAnalysis<T>(sessionPath(id, "analysis/query"), { capture, query });
+    return this.readAnalysis<T>(this.wireSessionPath(id, "analysis/query"), { capture, query });
   }
 
   async catalog(backend: RemoteCatalogEntry["backend"]): Promise<SigrokDecoderCatalog> {
@@ -472,9 +788,15 @@ export class RemoteRuntime {
       if (event.kind === "capture_triggered" && event.session_id === id) callbacks.onTrigger?.(event.trigger);
       if (event.kind === "capture_progress" && event.session_id === id) callbacks.onProgress?.(event.progress);
     });
+    const wireSettings: CaptureSettings = this.namespaced
+      ? { ...settings, device_id: this.toWireDeviceId(settings.device_id) }
+      : settings;
     try {
       let job = await this.request<RemoteJob>("/captures", {
-        session_id: id, replace, settings, protocol_trigger: protocolTrigger,
+        session_id: this.toWireSessionId(id),
+        replace,
+        settings: wireSettings,
+        protocol_trigger: protocolTrigger,
         analyzers: analyzers.flatMap(({ settings }) => settings.protocol === "Native" || settings.protocol === "Hla" ? [] : [settings]),
       });
       this.forgetReference(id);
@@ -545,11 +867,13 @@ export class RemoteRuntime {
     const id = remoteId();
     this.importing.add(id);
     try {
-      const response = await remoteRequest(`/sessions/import/${format}`, file, this.controller.signal, true);
-      const opened = await response.json() as OpenCaptureResult & { session_id: string };
-      this.owned.add(opened.session_id);
-      this.remoteSessions.add(opened.session_id);
-      this.applyControlUpdate(opened.session_id, { id: this.connection.client.id, name: this.connection.client.name }, null);
+      const response = await this.rawRequest(`/sessions/import/${format}`, file, true);
+      const raw = await response.json() as OpenCaptureResult & { session_id: string };
+      const uiSessionId = this.toUiSessionId(raw.session_id);
+      const opened = { ...raw, session_id: uiSessionId };
+      this.owned.add(uiSessionId);
+      this.remoteSessions.add(uiSessionId);
+      this.applyControlUpdate(uiSessionId, { id: this.connection.client.id, name: this.connection.client.name }, null);
       return opened;
     } finally {
       this.importing.delete(id);
@@ -558,9 +882,13 @@ export class RemoteRuntime {
 
   async save(id: string, filename: string, format: string, session?: SaleaeSessionMetadata) {
     const capture = this.captureRef(await this.reference(id));
-    const response = await remoteRequest(sessionPath(id, `export/${format}`), {
+    const response = await this.rawRequest(this.wireSessionPath(id, `export/${format}`), {
       capture, name: session?.name ?? filename, notes: session?.notes ?? "",
-    }, this.controller.signal);
+    });
+    if (isTauriEnvironment() && isNativeFilesystemPath(filename)) {
+      await writeDesktopBinaryFile(filename, new Uint8Array(await response.arrayBuffer()));
+      return;
+    }
     saveBrowserFile(await response.blob(), filename);
   }
 }

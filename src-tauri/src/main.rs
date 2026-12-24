@@ -2839,6 +2839,7 @@ mod mcp;
 #[cfg(target_os = "linux")]
 mod native_select;
 mod remote;
+mod remote_client;
 mod terminal;
 #[cfg(debug_assertions)]
 mod verification;
@@ -2886,8 +2887,9 @@ fn main() {
         .manage(AppState::default())
         .manage(terminal::TerminalState::default())
         .manage(remote::RemoteState::default())
+        .manage(remote_client::RemoteClientProxyState::default())
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 window.state::<terminal::TerminalState>().0.close_all();
             }
         })
@@ -2898,6 +2900,11 @@ fn main() {
             remote::configure_remote,
             remote::revoke_remote_client,
             remote::transfer_remote_session_control,
+            remote_client::remote_client_open,
+            remote_client::remote_client_request,
+            remote_client::remote_client_close,
+            remote_client::open_remote_window,
+            remote_client::write_binary_file,
             terminal::terminal_open,
             terminal::terminal_poll,
             terminal::terminal_write,

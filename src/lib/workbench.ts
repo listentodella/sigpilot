@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { currentRemoteRuntime, workbenchRequestId } from "./remoteRuntime.ts";
-import { sessionPath } from "./remote.ts";
+import { remoteRuntimeForSession, workbenchRequestId } from "./remoteRuntime.ts";
 import type { WaveformAnnotation, SessionView, SaleaeAnalyzerMetadata } from "./api";
 import type { PresentationStatus } from "./presentation";
 import { timingMarkerExactColor, type UiTimingMarker, type TimingMarkerColor } from "./timingMarkers.ts";
@@ -218,7 +217,7 @@ export function applyWorkbenchResult(snapshot: WorkbenchSnapshot, result: Annota
   const upserts = new Map(result.upserts.map((annotation) => [annotation.id, annotation]));
   const annotations = snapshot.annotations.filter((a) => !deleted.has(a.id) && !upserts.has(a.id)).concat(result.upserts);
   return { ...snapshot, context: { ...snapshot.context, annotation_revision: result.annotation_revision, annotation_count: String(annotations.length) }, annotations,
-    undo_batch_id: result.actor_id === (currentRemoteRuntime()?.connection.client.id ?? "desktop-user") ? result.batch_id : null };
+    undo_batch_id: result.actor_id === (remoteRuntimeForSession(result.capture.session_id)?.connection.client.id ?? "desktop-user") ? result.batch_id : null };
 }
 
 export function workbenchEditToken(snapshot: WorkbenchSnapshot | null): string | undefined {
@@ -226,7 +225,7 @@ export function workbenchEditToken(snapshot: WorkbenchSnapshot | null): string |
 }
 
 export function readWorkbenchSnapshot(sessionId: string): Promise<WorkbenchSnapshot> {
-  const remote = currentRemoteRuntime();
+  const remote = remoteRuntimeForSession(sessionId);
   if (remote) return remote.snapshot(sessionId);
   return invoke("workbench_snapshot", { sessionId });
 }
@@ -234,29 +233,29 @@ export function readWorkbenchSnapshot(sessionId: string): Promise<WorkbenchSnaps
 export function replaceWorkbenchAnalyzers(snapshot: WorkbenchSnapshot, analyzers: SaleaeAnalyzerMetadata[]): Promise<{capture: CaptureRef; config_revision: string}> {
   const {session_id, capture_id, data_revision} = snapshot.context;
   if (snapshot.context.config_revision == null) throw new Error("Analyzer configuration snapshot unavailable");
+  const remote = remoteRuntimeForSession(session_id);
+  if (remote) return remote.replaceAnalyzers(snapshot, analyzers);
   const request = {capture: {session_id, capture_id, data_revision},
     expected_config_revision: snapshot.context.config_revision, request_id: workbenchRequestId(), analyzers};
-  const remote = currentRemoteRuntime();
-  if (remote) return remote.request(sessionPath(session_id, "analysis/configuration"), request);
   return invoke("workbench_replace_analyzers", { request });
 }
 
 export function applyWorkbenchAnnotations(snapshot: WorkbenchSnapshot, operations: AnnotationOperation[]): Promise<AnnotationResult> {
   const { session_id, capture_id, data_revision } = snapshot.context;
+  const remote = remoteRuntimeForSession(session_id);
+  if (remote) return remote.applyAnnotations(snapshot, operations);
   const request = { capture: { session_id, capture_id, data_revision },
     expected_annotation_revision: snapshot.context.annotation_revision, request_id: workbenchRequestId(), preview: false, operations };
-  const remote = currentRemoteRuntime();
-  if (remote) return remote.request(sessionPath(session_id, "annotations"), request);
   return invoke("workbench_apply_annotations", { request });
 }
 
 export function undoWorkbenchAnnotations(snapshot: WorkbenchSnapshot): Promise<AnnotationResult> {
   if (!snapshot.undo_batch_id) throw new Error("UNDO_NOT_FOUND");
   const { session_id, capture_id, data_revision } = snapshot.context;
+  const remote = remoteRuntimeForSession(session_id);
+  if (remote) return remote.undoAnnotations(snapshot);
   const request = { capture: { session_id, capture_id, data_revision },
     expected_annotation_revision: snapshot.context.annotation_revision, batch_id: snapshot.undo_batch_id, request_id: workbenchRequestId(), preview: false };
-  const remote = currentRemoteRuntime();
-  if (remote) return remote.request(sessionPath(session_id, "undo"), request);
   return invoke("workbench_undo_annotations", { request });
 }
 

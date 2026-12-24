@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { UiSession } from "../App";
 import type { UiAnalogChannelSettings } from "./analogChannels";
-import { currentRemoteRuntime } from "./remoteRuntime";
+import { remoteRuntimeForSession } from "./remoteRuntime";
 import { sameCapture, type CaptureRef, type WorkbenchSnapshot } from "./workbench";
 
 interface PresentationLayout {
@@ -90,9 +90,8 @@ export function applyCapturePresentation(
 
 export function writeCapturePresentation(snapshot: WorkbenchSnapshot, value: CapturePresentation): Promise<PresentationStatus> {
   const { session_id, capture_id, data_revision } = snapshot.context;
+  const remote = remoteRuntimeForSession(session_id);
+  if (remote) return remote.writePresentation(snapshot, value);
   const request = { capture: { session_id, capture_id, data_revision }, expected_revision: snapshot.presentation?.revision ?? "0", value };
-  const remote = currentRemoteRuntime();
-  return remote
-    ? remote.request(`/sessions/${encodeURIComponent(session_id)}/presentation`, request)
-    : invoke("workbench_set_presentation", { request });
+  return invoke("workbench_set_presentation", { request });
 }

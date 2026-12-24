@@ -1,4 +1,4 @@
-import { Copy, Globe, Check } from "lucide-react";
+import { Copy, Globe, Check, PlugZap, Server } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -11,15 +11,34 @@ import {
   type RemoteSettings,
   type RemoteSetup,
 } from "../lib/remote";
+import type { RemoteRuntime } from "../lib/remoteRuntime";
+import { RemoteConnectForm, type ConnectedDesktopRemoteSummary } from "./RemoteConnectForm";
 
-export function RemoteSettingsPanel() {
+export interface RemoteSettingsPanelProps {
+  initialTab?: "host" | "connect";
+  connectedHosts?: ConnectedDesktopRemoteSummary[];
+  onConnectedInWindow?: (runtime: RemoteRuntime) => void;
+  onDisconnectHost?: (hostId: string) => void;
+}
+
+export function RemoteSettingsPanel({
+  initialTab = "host",
+  connectedHosts = [],
+  onConnectedInWindow,
+  onDisconnectHost,
+}: RemoteSettingsPanelProps = {}) {
   const { t } = useTranslation("remote");
+  const [modeTab, setModeTab] = useState<"host" | "connect">(initialTab);
   const [setup, setSetup] = useState<RemoteSetup | null>(null);
   const [draft, setDraft] = useState<RemoteSettings | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [copied, setCopied] = useState("");
   const desktop = isTauriRuntime();
+
+  useEffect(() => {
+    setModeTab(initialTab);
+  }, [initialTab]);
   const activeSettings = setup?.status.enabled ? setup.status.settings : draft;
   const activePublicShare = activeSettings?.share_mode === "public_view";
   const connectHint = activePublicShare
@@ -121,11 +140,50 @@ export function RemoteSettingsPanel() {
         <Globe size={21} />
         <div>
           <h3>{t("title")}</h3>
-          <p>{t("description")}</p>
+          <p>{modeTab === "connect" ? t("clientConnectDescription") : t("description")}</p>
         </div>
       </header>
+      {desktop && (
+        <div className="remotePanelTabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modeTab === "host"}
+            className={`remotePanelTab ${modeTab === "host" ? "active" : ""}`}
+            onClick={() => setModeTab("host")}
+          >
+            <Server size={13} />
+            <span>{t("tabHost")}</span>
+            {setup?.status.enabled && <span className="remoteStatusDot online" />}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modeTab === "connect"}
+            className={`remotePanelTab ${modeTab === "connect" ? "active" : ""}`}
+            onClick={() => setModeTab("connect")}
+          >
+            <PlugZap size={13} />
+            <span>{t("tabConnect")}</span>
+            {connectedHosts.length > 0 && (
+              <span className="remotePanelTabBadge">{connectedHosts.length}</span>
+            )}
+          </button>
+        </div>
+      )}
       {!desktop && <p className="mcpNotice">{t("desktopRequired")}</p>}
-      {draft && (
+      {desktop && modeTab === "connect" && (
+        <section className="mcpSetupCard">
+          <RemoteConnectForm
+            primaryMode="new-window"
+            connectedHosts={connectedHosts}
+            onConnectedInWindow={onConnectedInWindow}
+            onDisconnectHost={onDisconnectHost}
+            compact
+          />
+        </section>
+      )}
+      {modeTab === "host" && draft && (
         <>
           <section className="mcpSetupCard">
             <h4 className="mcpStepHeading">

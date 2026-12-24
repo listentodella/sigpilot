@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default SigPilot desktop permissions","local":true,"windows":["main"],"permissions":["core:default","dialog:default","clipboard-manager:allow-write-image","clipboard-manager:allow-write-text"]}}
+{"default":{"identifier":"default","description":"Default SigPilot desktop permissions","local":true,"windows":["main","remote-*"],"permissions":["core:default","dialog:default","clipboard-manager:allow-write-image","clipboard-manager:allow-write-text"]}}

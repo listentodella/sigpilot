@@ -22,6 +22,7 @@ sigpilot-remote = { path = "../crates/sigpilot-remote" }
 sigpilot-terminal = { path = "../crates/sigpilot-terminal" }
 parking_lot.workspace = true
 rayon.workspace = true
+reqwest = { version = "0.13", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true

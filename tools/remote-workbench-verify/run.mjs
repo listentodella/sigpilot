@@ -257,13 +257,14 @@ try {
   await submitLogin(a, setup.access_code, "Operator");
   await until(() => evaluate(a, "!!document.querySelector('.waveformCanvasHost canvas')"), "shared desktop waveform");
   await submitLogin(b, setup.access_code, "Second browser");
-  await until(() => evaluate(b, "!!document.querySelector('.remoteLogin [role=alert]')"), "second browser rejected");
-  assert.equal(await evaluate(b, "fetch('/api/v1/sessions').then(response=>response.status)"), 401);
+  await until(() => evaluate(b, "!!document.querySelector('.waveformCanvasHost canvas')"), "second browser connects concurrently");
   const firstClient = await evaluate(a, "fetch('/api/v1/connection').then(response=>response.json()).then(value=>value.client.id)");
+  const secondClient = await evaluate(b, "fetch('/api/v1/connection').then(response=>response.json()).then(value=>value.client.id)");
+  assert.notEqual(secondClient, firstClient);
   await cdp("Page.reload", {}, a);
   await until(() => evaluate(a, "!!document.querySelector('.waveformCanvasHost canvas')"), "cookie restores the shared workbench");
   assert.equal(await evaluate(a, "fetch('/api/v1/connection').then(response=>response.json()).then(value=>value.client.id)"), firstClient);
-  report.checks.push("Exactly one browser; reload reuses the grant; a second login cannot displace it");
+  report.checks.push("Multiple browsers connect concurrently; reload reuses the grant without displacing the controller");
 
   for (const selector of [".sessionTabs", ".saleaeToolbarWrapper", ".timingMarkerStage", ".horizontalScrollBar", ".saleaeSidebarRoot"]) {
     assert.equal(await evaluate(a, `!!document.querySelector(${JSON.stringify(selector)})`), true, selector);
@@ -484,22 +485,21 @@ try {
   report.checks.push("The public link opens the desktop workbench without a name, code, or sign-in and shows read-only notes");
 
   const waiting = await page(publicSetup.settings.public_url);
-  await until(() => evaluate(waiting, "!!document.querySelector('.remoteLogin [role=alert]')"), "public share also has one slot");
-  assert.equal(await evaluate(waiting, "!!document.querySelector('.remoteLogin input')"), false);
-  assert.equal(await evaluate(waiting, "fetch('/api/v1/sessions').then(response=>response.status)"), 401);
+  await until(() => evaluate(waiting, waveformReady), "public share allows concurrent viewers");
   const readClient = "fetch('/api/v1/connection').then(response=>response.json()).then(value=>value.client.id)";
   const viewerId = await evaluate(viewer, readClient);
+  const secondViewerId = await evaluate(waiting, readClient);
+  assert.notEqual(secondViewerId, viewerId);
   await cdp("Page.reload", {}, viewer);
   await until(() => evaluate(viewer, waveformReady), "reload restores the public viewer");
   assert.equal(await evaluate(viewer, readClient), viewerId);
   await evaluate(viewer, "document.querySelector('button[title=Disconnect]').click()");
-  await until(() => evaluate(viewer, "!!document.querySelector('.remoteLogin')"), "viewer releases the slot");
-  await evaluate(waiting, "document.querySelector('.remoteLogin form').requestSubmit()");
-  await until(() => evaluate(waiting, waveformReady), "another browser can now view");
+  await until(() => evaluate(viewer, "!!document.querySelector('.remoteLogin')"), "viewer disconnects cleanly");
+  assert.equal(await evaluate(waiting, "fetch('/api/v1/sessions').then(response=>response.status)"), 200);
   await writeFile(path.join(publicDir, "revoke-all"), "1");
   await until(() => evaluate(waiting, "!!document.querySelector('.remoteLogin [role=alert]')"), "public viewer can be disconnected on the host");
   assert.equal(await evaluate(waiting, "fetch('/api/v1/sessions').then(response=>response.status)"), 401);
-  report.checks.push("Public sharing preserves the slot on reload, hands it off on disconnect, and respects host revocation");
+  report.checks.push("Public sharing supports concurrent viewers, preserves client identity on reload, and respects host revocation");
 
   const publicEditorSetup = await startBackend(await freePort(), path.join(dir, "public-edit"), "--public-edit");
   assert.equal(publicEditorSetup.access_code, null);

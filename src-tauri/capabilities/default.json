@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default SigPilot desktop permissions",
-  "windows": ["main"],
+  "windows": ["main", "remote-*"],
   "permissions": [
     "core:default",
     "dialog:default",
