@@ -8,7 +8,13 @@ import {
 import type { UiAnalyzerInstance } from "../src/lib/analyzers.ts";
 import type { SigrokDecoderCatalogItem } from "../src/lib/api.ts";
 import { inspectHlaExtension, cancelHlaDecodes, decodeAnalyzerFrames } from "../src/lib/api.ts";
-import { extensionAnalyzerChoices, extensionRecordFromPackage } from "../src/lib/extensions.ts";
+import {
+  extensionAnalyzerChoices,
+  extensionRecordFromPackage,
+  isLikelyRemoteLeakedExtensionPath,
+  mergeDiscoveredLocalExtensions,
+  reconcileLocalExtensionPaths,
+} from "../src/lib/extensions.ts";
 
 function fixture() {
   const source = { ...createAnalyzerInstance("Async Serial", [], 2, "saleae_native"), id: "uart-source" };
@@ -178,3 +184,73 @@ test("the toolbar command path restores the full choice, HLA metadata included",
     catalogChoice,
   );
 });
+
+test("reconcileLocalExtensionPaths prunes leaked remote host HLAs and hides missing local paths", () => {
+  const manifest = {
+    apiVersion: "1.0.0",
+    author: "Test",
+    name: "Sensor HLA",
+    version: "1.0.0",
+    extensions: {
+      "Sensor HLA": { type: "HighLevelAnalyzer" as const, entryPoint: "HighLevelAnalyzer.Hla" },
+    },
+  };
+  const leakedLinux = extensionRecordFromPackage({
+    path: "/home/hml/.local/share/sigpilot/hlas/sample/extension.json",
+    manifest,
+  });
+  const localWin = extensionRecordFromPackage({
+    path: "C:\\Users\\leo\\AppData\\Local\\sigpilot\\hlas\\local_ext\\extension.json",
+    manifest: { ...manifest, name: "Local Win HLA" },
+  });
+  const movedCustom = extensionRecordFromPackage({
+    path: "D:\\work\\custom-hla\\extension.json",
+    manifest: { ...manifest, name: "Moved Custom HLA" },
+  });
+
+  assert.equal(isLikelyRemoteLeakedExtensionPath(leakedLinux.localPath!, "Win32"), true);
+  assert.equal(isLikelyRemoteLeakedExtensionPath(leakedLinux.localPath!, "MacIntel"), true);
+  assert.equal(isLikelyRemoteLeakedExtensionPath("D:\\work\\custom-hla\\extension.json", "Win32"), false);
+
+  const reconciled = reconcileLocalExtensionPaths(
+    [leakedLinux, localWin, movedCustom],
+    [localWin.localPath!],
+    "Win32",
+  );
+  assert.deepEqual(
+    reconciled.map((item) => ({ path: item.localPath, missingOnDisk: Boolean(item.missingOnDisk) })),
+    [
+      { path: localWin.localPath, missingOnDisk: false },
+      { path: movedCustom.localPath, missingOnDisk: true },
+    ],
+  );
+
+  // Missing local extensions must not appear in runnable HLA choices.
+  const choices = extensionAnalyzerChoices(reconciled);
+  assert.equal(choices.length, 1);
+  assert.equal(choices[0].hla.manifestPath, localWin.localPath);
+});
+
+test("mergeDiscoveredLocalExtensions adds new local HLAs without overriding user disabled state", () => {
+  const pkg = {
+    path: "/Users/dev/.local/share/sigpilot/hlas/demo/extension.json",
+    manifest: {
+      apiVersion: "1.0.0",
+      author: "Test",
+      name: "Demo HLA",
+      version: "1.0.0",
+      extensions: {
+        "Demo HLA": { type: "HighLevelAnalyzer" as const, entryPoint: "Demo.Hla" },
+      },
+    },
+  };
+  const first = mergeDiscoveredLocalExtensions([], [pkg]);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].enabled, true);
+
+  const disabled = [{ ...first[0], enabled: false }];
+  const second = mergeDiscoveredLocalExtensions(disabled, [pkg]);
+  assert.equal(second.length, 1);
+  assert.equal(second[0].enabled, false);
+});
+

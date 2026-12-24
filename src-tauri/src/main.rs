@@ -2589,6 +2589,42 @@ fn read_extension_package(path: String) -> CommandResult<ExtensionPackage> {
 }
 
 #[tauri::command]
+fn discover_local_hla_extensions() -> CommandResult<Vec<ExtensionPackage>> {
+    Ok(
+        sigpilot_core::hla_backend::discover_installed_hla_manifests()
+            .into_iter()
+            .map(|pkg| ExtensionPackage {
+                manifest: pkg.manifest,
+                path: pkg.path,
+                readme: pkg.readme,
+            })
+            .collect(),
+    )
+}
+
+#[tauri::command]
+fn validate_local_extension_paths(paths: Vec<String>) -> CommandResult<Vec<String>> {
+    let existing = paths
+        .into_iter()
+        .filter(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            let path = PathBuf::from(trimmed);
+            if path.is_file() {
+                return true;
+            }
+            if path.is_dir() && path.join("extension.json").is_file() {
+                return true;
+            }
+            false
+        })
+        .collect();
+    Ok(existing)
+}
+
+#[tauri::command]
 fn create_extension_template(request: ExtensionTemplateRequest) -> CommandResult<ExtensionPackage> {
     let directory = PathBuf::from(&request.path);
     if directory.exists() {
@@ -2974,6 +3010,8 @@ fn main() {
             apply_graph_view_intent,
             set_graph_view_limits,
             read_extension_package,
+            discover_local_hla_extensions,
+            validate_local_extension_paths,
             create_extension_template,
             inspect_hla_extension,
             cancel_hla_decodes,

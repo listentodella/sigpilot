@@ -134,6 +134,7 @@ export function ExtensionsPanel({ busy, extensions, onChange, onNotify }: Extens
         ...current,
         manifest: extensionPackage.manifest,
         readme: extensionPackage.readme,
+        missingOnDisk: false,
       }));
       onNotify(`${extension.manifest.name} reloaded`);
     } catch (error) {

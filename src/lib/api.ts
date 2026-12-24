@@ -414,15 +414,19 @@ export interface HlaDecodeSettings {
   time_origin?: { numerator: number; denominator: number };
 }
 
-export function inspectHlaExtension(manifestPath: string, entryPoint: string): Promise<HlaExtensionMetadata> {
-  const remote = activeRemoteRuntime();
+export function inspectHlaExtension(
+  manifestPath: string,
+  entryPoint: string,
+  sessionId?: string,
+): Promise<HlaExtensionMetadata> {
+  const remote = sessionId ? remoteRuntimeForSession(sessionId) : activeRemoteRuntime();
   if (remote) return remote.inspectHla(manifestPath, entryPoint);
   if (!isTauriRuntime()) return Promise.reject(new Error("HLA extensions require the desktop runtime; browser preview cannot execute Python."));
   return callBackend("inspect_hla_extension", { manifestPath, entryPoint });
 }
 
-export function cancelHlaDecodes(): Promise<void> {
-  const remote = activeRemoteRuntime();
+export function cancelHlaDecodes(sessionId?: string): Promise<void> {
+  const remote = sessionId ? remoteRuntimeForSession(sessionId) : activeRemoteRuntime();
   if (remote) return remote.cancelHla();
   if (!isTauriRuntime()) return Promise.reject(new Error("HLA cancellation requires the desktop runtime."));
   return callBackend("cancel_hla_decodes");
@@ -3031,6 +3035,20 @@ export function readExtensionPackage(path: string): Promise<UiExtensionPackage> 
     return Promise.reject(new Error("Loading an extension from disk requires the desktop app"));
   }
   return callBackend("read_extension_package", { path });
+}
+
+export function discoverLocalHlaExtensions(): Promise<UiExtensionPackage[]> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve([]);
+  }
+  return callBackend("discover_local_hla_extensions");
+}
+
+export function validateLocalExtensionPaths(paths: string[]): Promise<string[]> {
+  if (!isTauriRuntime() || paths.length === 0) {
+    return Promise.resolve(paths);
+  }
+  return callBackend("validate_local_extension_paths", { paths });
 }
 
 export function createExtensionTemplate(request: UiExtensionTemplateRequest): Promise<UiExtensionPackage> {

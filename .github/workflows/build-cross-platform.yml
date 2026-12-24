@@ -209,17 +209,17 @@ jobs:
           }
           Remove-Item -LiteralPath $portableRoot -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $portableRoot | Out-Null
-          New-Item -ItemType Directory -Path (Join-Path $portableRoot "bin") | Out-Null
-          Copy-Item -LiteralPath $executable -Destination (Join-Path $portableRoot "SigPilot.exe")
-          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot-mcp-bridge.exe") -Destination $portableRoot
-          # Place the headless CLI in bin\ so case-insensitive NTFS never overwrites SigPilot.exe.
-          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination (Join-Path $portableRoot "bin\sigpilot.exe")
+          # Flat lowercase layout distinguished by -desktop / -cli / -mcp-bridge suffixes
+          # avoids case-insensitive NTFS collisions without extra subdirectories.
+          Copy-Item -LiteralPath $executable -Destination (Join-Path $portableRoot "sigpilot-desktop.exe")
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination (Join-Path $portableRoot "sigpilot-cli.exe")
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot-mcp-bridge.exe") -Destination (Join-Path $portableRoot "sigpilot-mcp-bridge.exe")
           Copy-Item -LiteralPath "resources" -Destination $portableRoot -Recurse
 
           $requiredPaths = @(
-            "SigPilot.exe",
+            "sigpilot-desktop.exe",
+            "sigpilot-cli.exe",
             "sigpilot-mcp-bridge.exe",
-            "bin/sigpilot.exe",
             "resources/bitstreams/hspi_ddr.bin",
             "resources/bitstreams/hspi_ddr_RST.bin",
             "resources/native/sigrok-analyzer-sidecar/sigpilot-sigrok-sidecar.exe",
@@ -244,24 +244,24 @@ jobs:
             $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
             return [System.BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
           }
-          $guiExe = Join-Path $portableRoot "SigPilot.exe"
-          $cliExe = Join-Path $portableRoot "bin/sigpilot.exe"
+          $guiExe = Join-Path $portableRoot "sigpilot-desktop.exe"
+          $cliExe = Join-Path $portableRoot "sigpilot-cli.exe"
           $guiSubsystem = Get-PeSubsystem $guiExe
           $cliSubsystem = Get-PeSubsystem $cliExe
           if ($guiSubsystem -ne 2) {
-            throw "SigPilot.exe must be a WINDOWS_GUI (2) binary, got subsystem $guiSubsystem"
+            throw "sigpilot-desktop.exe must be a WINDOWS_GUI (2) binary, got subsystem $guiSubsystem"
           }
           if ($cliSubsystem -ne 3) {
-            throw "bin/sigpilot.exe must be a WINDOWS_CUI (3) binary, got subsystem $cliSubsystem"
+            throw "sigpilot-cli.exe must be a WINDOWS_CUI (3) binary, got subsystem $cliSubsystem"
           }
           if ((Get-FileHash -Algorithm SHA256 $guiExe).Hash -eq (Get-FileHash -Algorithm SHA256 $cliExe).Hash) {
-            throw "SigPilot.exe and bin/sigpilot.exe must be distinct executables"
+            throw "sigpilot-desktop.exe and sigpilot-cli.exe must be distinct executables"
           }
           node scripts/smoke-native-runtime.mjs "$portableRoot/resources/native"
           & $cliExe --version
           & $cliExe devices --json | Out-Null
           $serveStatus = (& $cliExe serve status --json) | ConvertFrom-Json
-          if (-not $serveStatus.embedded_web_assets) { throw "bin/sigpilot.exe is missing embedded remote web assets" }
+          if (-not $serveStatus.embedded_web_assets) { throw "sigpilot-cli.exe is missing embedded remote web assets" }
 
       - name: Archive Windows portable and standalone CLI bundles
         shell: pwsh
@@ -279,7 +279,7 @@ jobs:
 
           Remove-Item -LiteralPath $cliStage -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path (Join-Path $cliStage "resources") -Force | Out-Null
-          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination $cliStage
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination (Join-Path $cliStage "sigpilot-cli.exe")
           Copy-Item -LiteralPath "resources/bitstreams" -Destination (Join-Path $cliStage "resources") -Recurse
           Copy-Item -LiteralPath "resources/firmware" -Destination (Join-Path $cliStage "resources") -Recurse
           Copy-Item -LiteralPath "resources/native" -Destination (Join-Path $cliStage "resources") -Recurse

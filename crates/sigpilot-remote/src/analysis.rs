@@ -10,9 +10,9 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use sigpilot_core::{
-    hla_backend::HlaDecoder, user_data_dirs, AnalyzerDecodeSettings, DecoderBackendKind,
-    NativeDecodeSettings, NativeOptionValue, SaleaeNativeDecoder, SigrokDecoderCatalogItem,
-    SigrokDecoderOption, SigrokNativeDecoder,
+    hla_backend::{discover_installed_hla_manifests, manifest_contains_hla_entry, HlaDecoder},
+    AnalyzerDecodeSettings, DecoderBackendKind, NativeDecodeSettings, NativeOptionValue,
+    SaleaeNativeDecoder, SigrokDecoderCatalogItem, SigrokDecoderOption, SigrokNativeDecoder,
 };
 use sigpilot_file::SaleaeAnalyzerMetadata;
 use sigpilot_graph::{
@@ -393,61 +393,14 @@ struct HlaExtensionPackage {
 }
 
 fn discover_hla_extensions() -> Vec<HlaExtensionPackage> {
-    let mut seen_dirs = HashSet::new();
-    let mut packages = Vec::new();
-    for data_dir in user_data_dirs() {
-        let store = data_dir.join("hlas");
-        let Ok(entries) = std::fs::read_dir(&store) else {
-            continue;
-        };
-        let mut dirs: Vec<std::path::PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            let manifest_path = dir.join("extension.json");
-            if !manifest_path.is_file() {
-                continue;
-            }
-            let canonical = std::fs::canonicalize(&manifest_path).unwrap_or(manifest_path);
-            let canonical_str = canonical.to_string_lossy().into_owned();
-            if !seen_dirs.insert(canonical_str.clone()) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&canonical) else {
-                continue;
-            };
-            let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            let has_hla = manifest
-                .get("extensions")
-                .and_then(Value::as_object)
-                .is_some_and(|exts| {
-                    exts.values().any(|feature| {
-                        feature.get("type").and_then(Value::as_str) == Some("HighLevelAnalyzer")
-                            && feature
-                                .get("entryPoint")
-                                .and_then(Value::as_str)
-                                .is_some_and(|ep| !ep.is_empty())
-                    })
-                });
-            if !has_hla {
-                continue;
-            }
-            let readme = ["README.md", "readme.md", "README.txt"]
-                .into_iter()
-                .find_map(|name| std::fs::read_to_string(dir.join(name)).ok());
-            packages.push(HlaExtensionPackage {
-                path: canonical_str,
-                manifest,
-                readme,
-            });
-        }
-    }
-    packages
+    discover_installed_hla_manifests()
+        .into_iter()
+        .map(|pkg| HlaExtensionPackage {
+            path: pkg.path,
+            manifest: pkg.manifest,
+            readme: pkg.readme,
+        })
+        .collect()
 }
 
 fn is_installed_hla(manifest_path: &str, entry_point: &str) -> bool {
@@ -456,18 +409,7 @@ fn is_installed_hla(manifest_path: &str, entry_point: &str) -> bool {
     };
     let requested_str = requested.to_string_lossy();
     discover_hla_extensions().into_iter().any(|pkg| {
-        pkg.path == requested_str
-            && pkg
-                .manifest
-                .get("extensions")
-                .and_then(Value::as_object)
-                .is_some_and(|exts| {
-                    exts.values().any(|feature| {
-                        feature.get("type").and_then(Value::as_str) == Some("HighLevelAnalyzer")
-                            && feature.get("entryPoint").and_then(Value::as_str)
-                                == Some(entry_point)
-                    })
-                })
+        pkg.path == requested_str && manifest_contains_hla_entry(&pkg.manifest, entry_point)
     })
 }
 

@@ -226,6 +226,8 @@ import {
   DecoderBackendKind,
   deviceCapabilities,
   DeviceInfo,
+  discoverLocalHlaExtensions,
+  validateLocalExtensionPaths,
   applyBackendLogLevels,
   clearLogs,
   copyLogFiles,
@@ -353,6 +355,8 @@ import {
   extensionAnalyzerChoices,
   extensionRecordFromPackage,
   loadUiExtensions,
+  mergeDiscoveredLocalExtensions,
+  reconcileLocalExtensionPaths,
   saveUiExtensions,
   UiExtensionRecord,
 } from "./lib/extensions";
@@ -1687,6 +1691,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   const [draftSelectedDevice, setDraftSelectedDevice] = useState(DEFAULT_DEVICE_ID);
   const [sessions, setSessions] = useState<UiSession[]>([]);
   const [extensions, setExtensions] = useState<UiExtensionRecord[]>(loadUiExtensions);
+  const [remoteHlaExtensionsByHost, setRemoteHlaExtensionsByHost] = useState<Record<string, UiExtensionRecord[]>>({});
   const [sigrokCatalog, setSigrokCatalog] = useState<SigrokDecoderCatalog | null>(null);
   const [saleaeCatalog, setSaleaeCatalog] = useState<SigrokDecoderCatalog | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -1774,6 +1779,33 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
+
+  useEffect(() => {
+    if (remote || !isTauriRuntime()) return;
+    let cancelled = false;
+    const localPaths = Array.from(
+      new Set(
+        extensions
+          .filter((item) => item.source === "Local" && item.localPath)
+          .map((item) => item.localPath!),
+      ),
+    );
+    void Promise.all([
+      validateLocalExtensionPaths(localPaths).catch(() => localPaths),
+      discoverLocalHlaExtensions().catch(() => []),
+    ]).then(([existingPaths, discovered]) => {
+      if (cancelled) return;
+      setExtensions((current) => {
+        const reconciled = reconcileLocalExtensionPaths(current, existingPaths);
+        return mergeDiscoveredLocalExtensions(reconciled, discovered);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Run once on desktop startup to self-heal stale/foreign paths and discover local HLAs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remote]);
 
   useEffect(() => {
     saveUiExtensions(extensions);
@@ -1952,9 +1984,10 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return desktopRemotes.find((host) => host.hostId === parsed.hostId) ?? null;
   }, [remote, remoteOnline, devices, activeSession?.id, desktopRemotes]);
   const activeRemote = activeRemoteEntry?.runtime;
+  const activeRemoteHostKey = activeRemote ? (activeRemote.hostId || "__standalone_remote__") : null;
   const activeRemoteOnline = activeRemoteEntry ? activeRemoteEntry.online : true;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setActiveDesktopRemoteRuntime(remote ? null : (activeRemote ?? null));
     return () => {
       if (!remote) setActiveDesktopRemoteRuntime(null);
@@ -2155,7 +2188,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           runnerStatus: item.runner_status,
           source: "Saleae Native",
         })),
-      ...extensionAnalyzerChoices(extensions),
+      ...(activeRemoteHostKey
+        ? extensionAnalyzerChoices(remoteHlaExtensionsByHost[activeRemoteHostKey] ?? [], "Remote Extension")
+        : extensionAnalyzerChoices(extensions)),
     ];
     const seen = new Set<string>();
     return choices.filter((choice) => {
@@ -2164,7 +2199,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       seen.add(key);
       return true;
     });
-  }, [extensions, saleaeCatalog, sigrokCatalog, t]);
+  }, [activeRemoteHostKey, extensions, remoteHlaExtensionsByHost, saleaeCatalog, sigrokCatalog, t]);
 
   const updateSession = useCallback((sessionId: string, updater: (session: UiSession) => UiSession) => {
     setSessions((current) => {
@@ -2681,6 +2716,12 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       entry.runtime.dispose();
     });
     setDesktopRemotes((current) => current.filter((host) => host.hostId !== hostId));
+    setRemoteHlaExtensionsByHost((current) => {
+      if (!(hostId in current)) return current;
+      const next = { ...current };
+      delete next[hostId];
+      return next;
+    });
     setSessions((current) => {
       const remaining = current.filter((session) => parseRemoteSessionKey(session.id)?.hostId !== hostId);
       setActiveSessionId((activeId) => {
@@ -2830,16 +2871,16 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
   }, [activeRemote]);
 
   useEffect(() => {
-    if (!activeRemote) return;
+    if (!activeRemote || !activeRemoteHostKey) return;
     let cancelled = false;
     void activeRemote.hlaExtensions()
       .then((packages) => {
-        if (cancelled || packages.length === 0) return;
+        if (cancelled) return;
         const remoteRecords = packages.map(extensionRecordFromPackage);
-        setExtensions((current) => {
-          const seen = new Set(remoteRecords.map((item) => item.id));
-          return [...remoteRecords, ...current.filter((item) => !seen.has(item.id))];
-        });
+        setRemoteHlaExtensionsByHost((current) => ({
+          ...current,
+          [activeRemoteHostKey]: remoteRecords,
+        }));
       })
       .catch((error) => {
         if (!cancelled) setStartupMessage(`HLA extensions: ${String(error)}`);
@@ -2847,7 +2888,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return () => {
       cancelled = true;
     };
-  }, [activeRemote]);
+  }, [activeRemote, activeRemoteHostKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -7906,6 +7947,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
         )}
         {analyzerInEdit?.analyzer.hla && analyzerEditSession && (
           <HlaSettingsDialog analyzer={analyzerInEdit.analyzer} analyzers={analyzerEditSession.analyzers}
+            sessionId={analyzerEditSession.id}
             onCancel={() => setAnalyzerInEdit(null)} onSave={saveAnalyzerSettings} />
         )}
         {analyzerInEdit && !analyzerInEdit.analyzer.hla && analyzerEditSession && (
@@ -12940,7 +12982,7 @@ function AnalyzersPanel({
         </div>
         {(editDisabledReason || remote?.addDisabledReason) && <p className="deviceSettingsModeHint">{editDisabledReason ?? remote?.addDisabledReason}</p>}
         {session.analyzers.some((analyzer) => analyzer.hla) && <button type="button"
-          onClick={() => void cancelHlaDecodes().then(() => onUpdateSession((current) => ({ ...current,
+          onClick={() => void cancelHlaDecodes(session.id).then(() => onUpdateSession((current) => ({ ...current,
             message: "Running HLA decodes cancelled", analyzers: current.analyzers.map((analyzer) => analyzer.hla
               ? { ...analyzer, decodeBusy: false, renderBusy: false, decodeProgress: 0, renderProgress: 0 } : analyzer),
           }))).catch((error) => onUpdateSession((current) => ({ ...current, message: String(error) })))}>

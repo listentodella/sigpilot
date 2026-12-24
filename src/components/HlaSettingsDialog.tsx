@@ -6,9 +6,10 @@ import { hlaUpstreamAnalyzers, hlaUpstreamChannel, validateHlaAnalyzer } from ".
 import type { UiAnalyzerInstance } from "../lib/analyzers";
 import { HlaReferenceModal } from "./HlaReferenceModal";
 
-export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
+export function HlaSettingsDialog({ analyzer, analyzers, sessionId, onCancel, onSave }: {
   analyzer: UiAnalyzerInstance;
   analyzers: UiAnalyzerInstance[];
+  sessionId?: string;
   onCancel: () => void;
   onSave: (analyzer: UiAnalyzerInstance) => void;
 }) {
@@ -26,7 +27,7 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
     let disposed = false;
     setLoading(true);
     setError(null);
-    inspectHlaExtension(analyzer.hla!.manifestPath, analyzer.hla!.entryPoint).then((metadata) => {
+    inspectHlaExtension(analyzer.hla!.manifestPath, analyzer.hla!.entryPoint, sessionId).then((metadata) => {
       if (disposed) return;
       setDraft((current) => ({ ...current, hla: {
         ...current.hla!,
@@ -41,7 +42,7 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
       setLoading(false);
     });
     return () => { disposed = true; };
-  }, [analyzer, inspection]);
+  }, [analyzer, inspection, sessionId]);
 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => { if (event.key === "Escape") onCancel(); };
@@ -93,7 +94,7 @@ export function HlaSettingsDialog({ analyzer, analyzers, onCancel, onSave }: {
         </div>
       </div>
       <footer className="analyzerDialogFooter">
-        <button className="analyzerDialogButton" type="button" onClick={() => void cancelHlaDecodes().catch((reason) => setError(String(reason)))}>Stop HLA</button>
+        <button className="analyzerDialogButton" type="button" onClick={() => void cancelHlaDecodes(sessionId).catch((reason) => setError(String(reason)))}>Stop HLA</button>
         <div><button className="analyzerDialogButton" type="button" onClick={onCancel}>Cancel</button>
         <button className="analyzerDialogButton primary" type="button" disabled={loading || Boolean(error) || Boolean(validation)} onClick={() => {
           const source = sources.find((item) => item.id === hla.upstreamId)!;

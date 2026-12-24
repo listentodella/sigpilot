@@ -67,7 +67,7 @@ SigPilot 希望把这些操作放在同一个桌面工作台里，并逐步让�
 ### 使用发布包
 
 1. 在 [Releases](https://github.com/listentodella/sigpilot/releases) 下载适合系统的产物，以该版本实际列出的文件为准。
-2. Windows 解压便携 ZIP 后启动 `SigPilot.exe`。**保留旁边的 `resources` 目录**，不要只移动 exe。
+2. Windows 解压便携 ZIP 后启动 `sigpilot-desktop.exe`（同目录还包含无头命令行 `sigpilot-cli.exe` 与 MCP 桥接 `sigpilot-mcp-bridge.exe`）。**保留旁边的 `resources` 目录**，不要只移动 exe。
 3. 没有设备时，点击 **「试用演示 Logic 设备」**。
 4. 添加一个 **Async Serial** 解码器，保留默认参数并保存，然后开始采集、停止。
 5. 放大波形，查看解码气泡；在解码器侧栏打开数据表，尝试搜索和定位帧。

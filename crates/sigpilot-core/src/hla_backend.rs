@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -302,6 +302,145 @@ pub(crate) fn native_raw_decode(
     serde_json::from_value(response["frames"].clone()).map_err(|e| decode_error(e.to_string()))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledHlaManifest {
+    pub alias: String,
+    pub path: String,
+    pub manifest: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readme: Option<String>,
+}
+
+pub fn manifest_contains_hla_entry(manifest: &Value, entry_point: &str) -> bool {
+    manifest
+        .get("extensions")
+        .and_then(Value::as_object)
+        .is_some_and(|exts| {
+            exts.values().any(|feature| {
+                feature.get("type").and_then(Value::as_str) == Some("HighLevelAnalyzer")
+                    && feature.get("entryPoint").and_then(Value::as_str) == Some(entry_point)
+            })
+        })
+}
+
+fn manifest_has_any_hla(manifest: &Value) -> bool {
+    manifest
+        .get("extensions")
+        .and_then(Value::as_object)
+        .is_some_and(|exts| {
+            exts.values().any(|feature| {
+                feature.get("type").and_then(Value::as_str) == Some("HighLevelAnalyzer")
+                    && feature
+                        .get("entryPoint")
+                        .and_then(Value::as_str)
+                        .is_some_and(|ep| !ep.is_empty())
+            })
+        })
+}
+
+/// Discover HLA extensions installed in per-user SigPilot data directories (`<data_dir>/hlas/*`).
+pub fn discover_installed_hla_manifests() -> Vec<InstalledHlaManifest> {
+    let mut seen_paths = HashSet::new();
+    let mut packages = Vec::new();
+    for data_dir in crate::user_data_dirs() {
+        let store = data_dir.join("hlas");
+        let Ok(entries) = std::fs::read_dir(&store) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let manifest_path = dir.join("extension.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let canonical = std::fs::canonicalize(&manifest_path).unwrap_or(manifest_path);
+            let canonical_str = canonical.to_string_lossy().into_owned();
+            if !seen_paths.insert(canonical_str.clone()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&canonical) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if !manifest_has_any_hla(&manifest) {
+                continue;
+            }
+            let alias = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_string();
+            let readme = ["README.md", "readme.md", "Readme.md", "README.txt"]
+                .into_iter()
+                .find_map(|name| std::fs::read_to_string(dir.join(name)).ok());
+            packages.push(InstalledHlaManifest {
+                alias,
+                path: canonical_str,
+                manifest,
+                readme,
+            });
+        }
+    }
+    packages
+}
+
+fn extract_extension_folder_hint(raw_path: &str) -> Option<String> {
+    let parts: Vec<&str> = raw_path
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let last = *parts.last()?;
+    if last.to_ascii_lowercase().ends_with(".json") {
+        parts.get(parts.len().checked_sub(2)?).map(|s| (*s).to_string())
+    } else {
+        Some(last.to_string())
+    }
+}
+
+/// Resolve an HLA manifest path on the current machine.
+///
+/// If the stored path does not exist (for example, a capture file saved on another OS/host),
+/// attempts to locate a matching locally installed HLA under `<user_data_dir>/hlas/` by
+/// extension directory alias + entry point, or by unique entry point match.
+pub fn resolve_manifest_path(manifest_path: &str, entry_point: &str) -> Result<PathBuf> {
+    let direct = PathBuf::from(manifest_path);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if direct.is_dir() {
+        let joined = direct.join("extension.json");
+        if joined.is_file() {
+            return Ok(joined);
+        }
+    }
+    let installed = discover_installed_hla_manifests();
+    let candidates: Vec<&InstalledHlaManifest> = installed
+        .iter()
+        .filter(|pkg| manifest_contains_hla_entry(&pkg.manifest, entry_point))
+        .collect();
+    if let Some(folder_hint) = extract_extension_folder_hint(manifest_path) {
+        if let Some(matched) = candidates
+            .iter()
+            .find(|pkg| pkg.alias.eq_ignore_ascii_case(&folder_hint))
+        {
+            return Ok(PathBuf::from(&matched.path));
+        }
+    }
+    if candidates.len() == 1 {
+        return Ok(PathBuf::from(&candidates[0].path));
+    }
+    Err(decode_error(format!(
+        "HLA extension manifest not found: '{manifest_path}' (entry '{entry_point}'). Install or reload this HLA extension locally."
+    )))
+}
+
 #[derive(Debug, Clone)]
 pub struct HlaDecoder {
     python: PathBuf,
@@ -386,9 +525,11 @@ impl HlaDecoder {
         }
     }
     pub fn inspect(&self, settings: &HlaDecodeSettings) -> Result<Value> {
+        let resolved_manifest =
+            resolve_manifest_path(&settings.manifest_path, &settings.entry_point)?;
         let mut process = self.spawn()?;
         let result = process.transact(
-            &json!({"op":"inspect", "manifest_path":settings.manifest_path,
+            &json!({"op":"inspect", "manifest_path":resolved_manifest.to_string_lossy(),
             "entry_point":settings.entry_point, "settings":settings.settings, "sample_rate_hz":1}),
         )?;
         let done = process.transact(&json!({"op":"finish"}))?;
@@ -447,10 +588,12 @@ impl HlaDecoder {
         if rate == 0 {
             return Err(decode_error("HLA sample rate must be positive"));
         }
+        let resolved_manifest =
+            resolve_manifest_path(&settings.manifest_path, &settings.entry_point)?;
         let mut process = self.spawn()?;
         check_cancel()?;
         let ready = process.transact(
-            &json!({"op":"start", "manifest_path":settings.manifest_path,
+            &json!({"op":"start", "manifest_path":resolved_manifest.to_string_lossy(),
             "entry_point":settings.entry_point, "settings":settings.settings,
             "sample_rate_hz":rate, "time_origin":settings.time_origin}),
         )?;
@@ -565,5 +708,91 @@ mod tests {
         assert!(process.response().is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_ne!(CANCEL_EPOCH.load(Ordering::SeqCst), epoch);
+    }
+
+    #[test]
+    fn extract_extension_folder_hint_handles_posix_and_windows_paths() {
+        assert_eq!(
+            extract_extension_folder_hint("/home/hml/.local/share/sigpilot/hlas/qmi8660/extension.json").as_deref(),
+            Some("qmi8660")
+        );
+        assert_eq!(
+            extract_extension_folder_hint(r"C:\Users\leo\AppData\Local\sigpilot\hlas\sensor_hla\extension.json").as_deref(),
+            Some("sensor_hla")
+        );
+        assert_eq!(
+            extract_extension_folder_hint("/Users/dev/hlas/my_ext/").as_deref(),
+            Some("my_ext")
+        );
+    }
+
+    #[test]
+    fn resolve_manifest_path_remaps_foreign_host_path_or_reports_clear_error() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_home = std::env::temp_dir().join(format!("sigpilot-hla-resolve-{unique}"));
+        let ext_dir = temp_home.join("hlas/sample_sensor");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let manifest_file = ext_dir.join("extension.json");
+        std::fs::write(
+            &manifest_file,
+            serde_json::json!({
+                "name": "Sample Sensor",
+                "apiVersion": "1.0.0",
+                "version": "1.0.0",
+                "author": "Test",
+                "extensions": {
+                    "Sample": {
+                        "type": "HighLevelAnalyzer",
+                        "entryPoint": "SampleSensor.Hla"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let prev_home = std::env::var_os("SIGPILOT_HOME");
+        std::env::set_var("SIGPILOT_HOME", &temp_home);
+
+        // Foreign Linux path resolves to local installed extension
+        let resolved_linux = resolve_manifest_path(
+            "/nonexistent-host/.local/share/sigpilot/hlas/sample_sensor/extension.json",
+            "SampleSensor.Hla",
+        )
+        .expect("resolve foreign Linux path");
+        assert_eq!(
+            std::fs::canonicalize(&resolved_linux).unwrap(),
+            std::fs::canonicalize(&manifest_file).unwrap()
+        );
+
+        // Foreign Windows path resolves to local installed extension
+        let resolved_win = resolve_manifest_path(
+            r"C:\Users\other\AppData\Local\sigpilot\hlas\sample_sensor\extension.json",
+            "SampleSensor.Hla",
+        )
+        .expect("resolve foreign Windows path");
+        assert_eq!(
+            std::fs::canonicalize(&resolved_win).unwrap(),
+            std::fs::canonicalize(&manifest_file).unwrap()
+        );
+
+        // Truly missing extension returns a clear actionable error
+        let missing = resolve_manifest_path(
+            "/nonexistent-host/.local/share/sigpilot/hlas/missing_ext/extension.json",
+            "Missing.Hla",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(missing.contains("HLA extension manifest not found"), "got: {missing}");
+
+        if let Some(prev) = prev_home {
+            std::env::set_var("SIGPILOT_HOME", prev);
+        } else {
+            std::env::remove_var("SIGPILOT_HOME");
+        }
+        let _ = std::fs::remove_dir_all(&temp_home);
     }
 }

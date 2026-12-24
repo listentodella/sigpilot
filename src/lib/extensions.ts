@@ -24,6 +24,8 @@ export interface UiExtensionRecord {
   id: string;
   installed: boolean;
   localPath?: string;
+  /** Runtime-only flag set when a stored local extension path no longer exists on this host. */
+  missingOnDisk?: boolean;
   manifest: UiExtensionManifest;
   marketplaceId?: number;
   readme?: string;
@@ -115,7 +117,84 @@ export function loadUiExtensions(): UiExtensionRecord[] {
 
 export function saveUiExtensions(extensions: UiExtensionRecord[]) {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(EXTENSIONS_STORAGE_KEY, JSON.stringify(extensions));
+  const serializable = extensions.map(({ missingOnDisk: _missingOnDisk, ...rest }) => rest);
+  window.localStorage.setItem(EXTENSIONS_STORAGE_KEY, JSON.stringify(serializable));
+}
+
+export function isLikelyRemoteLeakedExtensionPath(path: string, platformHint?: string): boolean {
+  const trimmed = path.trim();
+  if (!trimmed) return true;
+  // Remote host HLAs are served from `<user_data_dir>/hlas/<name>/extension.json`.
+  // If such a stored path does not exist on the local machine, it was leaked from another host
+  // (or uninstalled from the local HLA store) and should be pruned automatically.
+  if (/(?:^|[\\/])sigpilot[\\/]hlas[\\/]/i.test(trimmed)) return true;
+  const platform = (platformHint ?? (typeof navigator !== "undefined" ? `${navigator.platform} ${navigator.userAgent}` : "")).toLowerCase();
+  const isWindowsPath = /^[a-z]:[\\/]/i.test(trimmed) || trimmed.startsWith("\\\\");
+  const isPosixPath = trimmed.startsWith("/");
+  if (platform.includes("win")) {
+    return isPosixPath;
+  }
+  if (platform.includes("mac")) {
+    return isWindowsPath || trimmed.startsWith("/home/");
+  }
+  if (platform.includes("linux")) {
+    return isWindowsPath || trimmed.startsWith("/Users/");
+  }
+  return false;
+}
+
+export function reconcileLocalExtensionPaths(
+  extensions: UiExtensionRecord[],
+  existingPaths: Iterable<string>,
+  platformHint?: string,
+): UiExtensionRecord[] {
+  const existing = new Set(existingPaths);
+  const next: UiExtensionRecord[] = [];
+  for (const extension of extensions) {
+    if (extension.source !== "Local" || !extension.localPath) {
+      next.push(extension);
+      continue;
+    }
+    if (existing.has(extension.localPath)) {
+      next.push(extension.missingOnDisk ? { ...extension, missingOnDisk: false } : extension);
+      continue;
+    }
+    if (isLikelyRemoteLeakedExtensionPath(extension.localPath, platformHint)) {
+      continue;
+    }
+    next.push({ ...extension, missingOnDisk: true });
+  }
+  return next;
+}
+
+export function mergeDiscoveredLocalExtensions(
+  current: UiExtensionRecord[],
+  packages: UiExtensionPackage[],
+): UiExtensionRecord[] {
+  if (packages.length === 0) return current;
+  const byPath = new Map<string, UiExtensionRecord>();
+  for (const item of current) {
+    if (item.localPath) byPath.set(item.localPath, item);
+  }
+  let changed = false;
+  const updated = [...current];
+  for (const pkg of packages) {
+    const existing = byPath.get(pkg.path);
+    if (existing) {
+      const idx = updated.findIndex((item) => item.id === existing.id);
+      if (idx >= 0 && existing.missingOnDisk) {
+        updated[idx] = { ...existing, manifest: pkg.manifest, readme: pkg.readme, missingOnDisk: false };
+        changed = true;
+      }
+      continue;
+    }
+    const record = extensionRecordFromPackage(pkg);
+    if (!updated.some((item) => item.id === record.id)) {
+      updated.push(record);
+      changed = true;
+    }
+  }
+  return changed ? updated : current;
 }
 
 export function extensionRecordFromPackage(extensionPackage: UiExtensionPackage): UiExtensionRecord {
@@ -187,15 +266,22 @@ function isUiExtensionRecord(value: unknown): value is UiExtensionRecord {
   );
 }
 
-/** Runnable local HLA choices keep the manifest/entry point as their identity. */
-export function extensionAnalyzerChoices(extensions: UiExtensionRecord[]) {
-  return extensions.filter((extension) => extension.installed && extension.enabled && extension.localPath)
+/** Runnable HLA choices keep the manifest/entry point as their identity. */
+export function extensionAnalyzerChoices(extensions: UiExtensionRecord[], source = "Extension") {
+  return extensions.filter((extension) => extension.installed && extension.enabled && extension.localPath && !extension.missingOnDisk)
     .flatMap((extension) => Object.entries(extension.manifest.extensions)
       .filter(([, feature]) => feature.type === "HighLevelAnalyzer")
-      .map(([name, feature]) => ({ name, backend: "saleae_native" as const, source: "Extension",
-        description: extension.manifest.description,
-        hla: { manifestPath: extension.localPath!.replace(/\/$/, "").endsWith(".json")
-          ? extension.localPath! : `${extension.localPath!.replace(/\/$/, "")}/extension.json`,
-          entryPoint: feature.entryPoint },
-      })));
+      .map(([name, feature]) => {
+        const cleaned = extension.localPath!.replace(/[\\/]+$/, "");
+        return {
+          name,
+          backend: "saleae_native" as const,
+          source,
+          description: extension.manifest.description,
+          hla: {
+            manifestPath: cleaned.endsWith(".json") ? cleaned : `${cleaned}/extension.json`,
+            entryPoint: feature.entryPoint,
+          },
+        };
+      }));
 }

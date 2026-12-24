@@ -74,7 +74,9 @@ pub fn user_data_dirs() -> Vec<PathBuf> {
     }
     if let Some(home) = std::env::var_os("HOME") {
         if !home.is_empty() {
-            dirs.push(PathBuf::from(home).join(".local/share/sigpilot"));
+            dirs.push(PathBuf::from(&home).join(".local/share/sigpilot"));
+            #[cfg(target_os = "macos")]
+            dirs.push(PathBuf::from(&home).join("Library/Application Support/sigpilot"));
         }
     }
     #[cfg(windows)]
