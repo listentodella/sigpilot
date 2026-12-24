@@ -12,14 +12,15 @@
 <p align="center">
   <a href="https://github.com/listentodella/sigpilot/releases">下载</a> ·
   <a href="#快速体验">快速体验</a> ·
+  <a href="#远程调试与协同工作台">远程调试</a> ·
   <a href="#无头-cli-与-agent-skill">无头 CLI 与 Skill</a> ·
   <a href="#硬件与平台">硬件与平台</a> ·
   <a href="#参与共建">参与共建</a>
 </p>
 
-![SigPilot 启动页：设备选择、演示设备与加载采集文件入口](docs/images/start-screen.png)
+![SigPilot 启动页：本机设备、连接远端主机与加载采集文件入口](docs/images/start-screen.png)
 
-*首次打开、尚未连接硬件时的实际前端界面。可以选择演示设备开始体验，也可以加载已有采集文件。*
+*桌面端启动页：左侧连接本机 USB 逻辑分析仪或试用演示设备，右侧直接接入局域网 / VPN 远端 SigPilot 主机，下方支持拖放加载已有采集文件。*
 
 ## 为什么做 SigPilot？
 
@@ -48,7 +49,7 @@ SigPilot 希望把这些操作放在同一个桌面工作台里，并逐步让�
 | AI 助手接入（桌面 MCP） | 独立 AI / MCP 侧栏、Codex/Claude Code 注册命令、Cursor 安装入口、统一的本机 HTTP 地址与 OAuth 授权、连接自检和 stdio 兼容桥；[MCP 设备采集](docs/mcp-capture.md)：枚举、能力查询、启动/停止、独立采集标签与控制权限；MCP 分析：精确测量、协议检索/关联、电平与序列回放、离线触发能力编译、四类标记/撤销、共享解码配置、多通道时序、完整结果保存、派生采集及报告导出；[接入说明及当前限制](docs/mcp.md) |
 | 运行命令行工具 | 桌面内嵌真实终端，悬浮置顶、拖动与调整大小，收起为按钮后保留 shell 会话；启动用户默认 shell，用户自行运行已有 CLI；[终端使用说明](docs/floating-terminal.md) |
 | 浏览器直连（开发预览，暂未公开部署） | PXLogic 本机 USB 授权与缓冲采集、波形游标和边沿跳转、保存 .pxcap；[启动与系统驱动](docs/webusb.md) |
-| 远程访问 | 局域网 / VPN 浏览器工作台，独立视口、共享精确标记、UART/I²C/SPI 查询、文件保存及经授权的远程采集；[开启与连接](docs/remote-workbench.md)，[Web / WebUSB roadmap](docs/web-roadmap.md) |
+| 远程调试与多人协同 | 局域网 / Tailscale / VPN 远程工作台：支持**桌面端原生连接**（单窗口本地+远端混合标签、VS Code 风格独立远端窗口）与**浏览器免安装直连**；支持无头 `sigpilot serve` 常驻服务、最多 8 端并发、独立视口、按会话控制权流转、草稿隔离与经授权的远程硬件抓包及原生格式导出；[查看介绍](#远程调试与协同工作台)，[详细说明](docs/remote-workbench.md) |
 
 模拟波形的演示支持不等于所有硬件都支持模拟采集；真实能力由设备驱动提供。
 
@@ -85,6 +86,44 @@ pnpm dev
 ```
 
 打开终端显示的地址，默认是 `http://127.0.0.1:1420`。浏览器模式使用演示后端，可体验波形、解码结果与主题；**不提供原生 USB 采集或真实 sidecar 执行**。要在浏览器连接本机 PXLogic，请运行 `pnpm dev:webusb`，打开 `http://127.0.0.1:1421/`。详见 [WebUSB 本地工作台](docs/webusb.md)。
+
+## 远程调试与协同工作台
+
+当逻辑分析仪固定连接在实验室工位、Linux 测试机或异地开发机上时，无需搬动设备或远程桌面串流——SigPilot 通过局域网或 Tailscale / VPN 直接把稀疏波形帧、协议解码与硬件采集能力共享给远端，**本地流畅缩放平移，远端无需安装任何 USB 驱动**。
+
+### 1. 在连接硬件的主机端开启服务
+
+| 启动方式 | 适用场景 | 操作方式 |
+| --- | --- | --- |
+| **桌面端一键共享** | 现场已有桌面窗口 | 打开右侧栏 **远程工作台 → 共享本机**（快捷键 `N W`），勾选「允许局域网 / VPN 连接」（自动识别本机 LAN 与 Tailscale 多地址），按需选择「访问码保护」或「公开分享」并勾选编辑/采集权限，点击开启 |
+| **无头命令行 / 常驻服务** | 无显示器 Linux / macOS 实验室主机 | 使用 `sigpilot serve` 启动，或通过 `sigpilot serve install` 注册为 `systemd --user` / `launchd` 后台常驻服务（升级二进制后再次运行会自动平滑替换旧实例） |
+
+```bash
+# 信任局域网 / Tailscale 下免登录完整控制（默认端口 10532，自动放行本机 LAN + VPN 地址）
+sigpilot serve --lan --public --full
+
+# 访问码保护模式（启动时打印随机访问码）
+sigpilot serve --lan --full
+
+# 注册为开机自启的用户级常驻后台服务（Linux systemd / macOS launchd）
+sigpilot serve install --lan --public --full
+sigpilot serve status
+```
+
+### 2. 在开发机端连接（桌面端原生 + 浏览器双形态）
+
+- **桌面端单窗口混合标签（推荐）**：打开本机 SigPilot 桌面端，在启动页右侧 **「连接远端主机」** 或底部 `+` 新建会话菜单输入主机地址并点击 **「添加到当前窗口」**。远端主机的 USB 设备会与本机设备并排呈现，远端标签带地球标识，同一窗口即可同时调试本机与多台远端设备；支持同标签原地重抓、原生文件对话保存/导出（`.sigcap` / `.sal` / `.sr` / `.vcd` / `.pxl`）以及最近主机快捷记忆。
+- **桌面端独立远端窗口（VS Code 风格）**：从启动页或右侧栏 **「远程工作台 → 连接远端」** 点击 **「独立窗口打开」**，为单台远端主机开启专注的 `SigPilot Remote` 独立窗口，不打扰主窗口的本地调试。
+- **浏览器免安装直连**：把地址直接发给同事，浏览器打开即可使用同一套工作台界面，支持查看波形、测量、解码、标注与经授权的远程抓包。
+
+### 3. 多人协同与安全边界（最多 8 端并发）
+
+- **独立视口互不干扰**：每个已连接的桌面端或浏览器在每个采集会话中都保持独立的缩放和平移视口。
+- **按会话控制权与草稿隔离**：同一采集会话同一时刻只由一名控制者同步写回共享状态（标记、通道名称/排序、笔记、分析仪配置、裁剪与原地重抓）；非控制者的修改与标注仅在本地草稿态生效，不会污染共享现场，支持在线申请/同意/移交/释放控制权及宿主机仲裁。
+- **硬件采集锁与会话解耦**：硬件锁按 `device_id` 独立管理；只要具备采集权限且目标硬件空闲，任意成员都可新建独立会话发起采集，不阻塞他人分析已有波形。
+- **严格校验与传输边界**：所有非 GET 请求均校验 `Host` / `Origin` 一一匹配与 `HttpOnly; SameSite=Strict` 会话 Cookie；桌面端内置 Rust HTTP 代理隔离各主机 Cookie，不开放跨站 CORS。
+
+更多权限模型、请求预算、反向代理 HTTPS 配置与真机验证记录见 [远程工作台完整文档](docs/remote-workbench.md)。
 
 ## 无头 CLI 与 Agent Skill
 
@@ -239,7 +278,8 @@ pnpm build
 | `src` | React 工作台、波形 Canvas、解码气泡与设置 |
 | `src-tauri` | 桌面窗口、系统集成、命令与事件适配 |
 | `crates/sigpilot-core` | 设备驱动、采集、协议与 sidecar 适配 |
-| `crates/sigpilot-cli` | 无头多品牌 CLI（`sigpilot`）、内置 Agent Skill 自安装与 HLA 注册表 |
+| `crates/sigpilot-cli` | 无头多品牌 CLI（`sigpilot`）、`sigpilot serve` 远程常驻服务、内置 Agent Skill 与 HLA 注册表 |
+| `crates/sigpilot-remote` | 局域网 / VPN 远程工作台 HTTP 服务、多客户端协同、会话控制权与硬件采集锁 |
 | `crates/sigpilot-graph` | 稀疏边沿索引、视口帧与分析缓存 |
 | `crates/sigpilot-waveform` | 波形 tile 与测量计算 |
 | `crates/sigpilot-file` | `.sigcap` / `.sal` / `.pxl` / `.pxcap` / `.vcd` / `.sr` 读写与导出 |
