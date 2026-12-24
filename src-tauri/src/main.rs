@@ -2868,11 +2868,17 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // ICO decoding selects its first (16px) entry. Use the full PNG
-            // for the live window/taskbar while the exe retains its multi-size ICO.
-            let icon = tauri::include_image!("icons/icon.png");
-            for window in app.webview_windows().values() {
-                window.set_icon(icon.clone())?;
+            // On Windows, `tauri-build` embeds the multi-resolution ICO (16-256px)
+            // into the executable as resource 32512; overriding it with a 1024px
+            // PNG is unnecessary and can fail `CreateIcon` on some setups.
+            #[cfg(not(target_os = "windows"))]
+            {
+                let icon = tauri::include_image!("icons/icon.png");
+                for window in app.webview_windows().values() {
+                    if let Err(err) = window.set_icon(icon.clone()) {
+                        tracing::warn!(target: "sigpilot::main", error = %err, "Failed to set window icon");
+                    }
+                }
             }
             configure_bundled_resources(app)?;
             mcp::bridge_workbench_events(

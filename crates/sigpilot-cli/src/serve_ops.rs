@@ -332,7 +332,10 @@ fn is_sigpilot_process(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let Ok(out) = Command::new("tasklist")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .output()
         else {
@@ -436,7 +439,10 @@ fn terminate_pid_gracefully(pid: u32) -> Result<()> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let _ = Command::new("taskkill")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["/PID", &pid.to_string(), "/F"])
             .status();
         let deadline = Instant::now() + Duration::from_secs(5);

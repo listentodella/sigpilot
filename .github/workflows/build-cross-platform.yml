@@ -13,6 +13,11 @@ on:
         options:
           - windows
           - all
+      release_tag:
+        description: Optional existing release tag (e.g. v1.0.11) to update with built artifacts
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
@@ -204,14 +209,17 @@ jobs:
           }
           Remove-Item -LiteralPath $portableRoot -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $portableRoot | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $portableRoot "bin") | Out-Null
           Copy-Item -LiteralPath $executable -Destination (Join-Path $portableRoot "SigPilot.exe")
           Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot-mcp-bridge.exe") -Destination $portableRoot
-          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination $portableRoot
+          # Place the headless CLI in bin\ so case-insensitive NTFS never overwrites SigPilot.exe.
+          Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination (Join-Path $portableRoot "bin\sigpilot.exe")
           Copy-Item -LiteralPath "resources" -Destination $portableRoot -Recurse
 
           $requiredPaths = @(
+            "SigPilot.exe",
             "sigpilot-mcp-bridge.exe",
-            "sigpilot.exe",
+            "bin/sigpilot.exe",
             "resources/bitstreams/hspi_ddr.bin",
             "resources/bitstreams/hspi_ddr_RST.bin",
             "resources/native/sigrok-analyzer-sidecar/sigpilot-sigrok-sidecar.exe",
@@ -231,11 +239,29 @@ jobs:
         shell: pwsh
         run: |
           $portableRoot = "target/x86_64-pc-windows-msvc/release/portable"
+          function Get-PeSubsystem([string]$path) {
+            $bytes = [System.IO.File]::ReadAllBytes($path)
+            $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
+            return [System.BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+          }
+          $guiExe = Join-Path $portableRoot "SigPilot.exe"
+          $cliExe = Join-Path $portableRoot "bin/sigpilot.exe"
+          $guiSubsystem = Get-PeSubsystem $guiExe
+          $cliSubsystem = Get-PeSubsystem $cliExe
+          if ($guiSubsystem -ne 2) {
+            throw "SigPilot.exe must be a WINDOWS_GUI (2) binary, got subsystem $guiSubsystem"
+          }
+          if ($cliSubsystem -ne 3) {
+            throw "bin/sigpilot.exe must be a WINDOWS_CUI (3) binary, got subsystem $cliSubsystem"
+          }
+          if ((Get-FileHash -Algorithm SHA256 $guiExe).Hash -eq (Get-FileHash -Algorithm SHA256 $cliExe).Hash) {
+            throw "SigPilot.exe and bin/sigpilot.exe must be distinct executables"
+          }
           node scripts/smoke-native-runtime.mjs "$portableRoot/resources/native"
-          & "$portableRoot/sigpilot.exe" --version
-          & "$portableRoot/sigpilot.exe" devices --json | Out-Null
-          $serveStatus = (& "$portableRoot/sigpilot.exe" serve status --json) | ConvertFrom-Json
-          if (-not $serveStatus.embedded_web_assets) { throw "sigpilot.exe is missing embedded remote web assets" }
+          & $cliExe --version
+          & $cliExe devices --json | Out-Null
+          $serveStatus = (& $cliExe serve status --json) | ConvertFrom-Json
+          if (-not $serveStatus.embedded_web_assets) { throw "bin/sigpilot.exe is missing embedded remote web assets" }
 
       - name: Archive Windows portable and standalone CLI bundles
         shell: pwsh
@@ -523,7 +549,9 @@ jobs:
           bundle_root="$release_root/bundle"
           app="$(find "$bundle_root/macos" -maxdepth 1 -name '*.app' -print -quit)"
           test -n "$app"
+          test -x "$app/Contents/MacOS/sigpilot-desktop"
           test -x "$app/Contents/MacOS/sigpilot"
+          ! cmp -s "$app/Contents/MacOS/sigpilot-desktop" "$app/Contents/MacOS/sigpilot"
           ditto -c -k --sequesterRsrc --keepParent \
             "$app" "$bundle_root/sigpilot-macos-${{ matrix.arch }}.app.zip"
 
@@ -555,8 +583,8 @@ jobs:
     if: >-
       ${{
         always() &&
-        github.event_name == 'push' &&
-        startsWith(github.ref, 'refs/tags/v') &&
+        ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+         (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) &&
         (needs.build-windows.result == 'success' ||
          needs.build-linux.result == 'success' ||
          needs.build-macos.result == 'success')
@@ -576,5 +604,6 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
           files: release-artifacts/*
           fail_on_unmatched_files: false

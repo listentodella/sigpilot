@@ -342,7 +342,13 @@ fn percent_encode(value: &str) -> String {
 
 pub async fn check_bridge(bridge: &Path, connection: &Path) -> io::Result<serde_json::Value> {
     let instance = read_instance(connection)?;
-    let child = tokio::process::Command::new(bridge)
+    let mut command = tokio::process::Command::new(bridge);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command
         .args([
             std::ffi::OsStr::new("--instance-file"),
             connection.as_os_str(),

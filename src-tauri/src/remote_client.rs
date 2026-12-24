@@ -245,8 +245,13 @@ pub async fn open_remote_window(
         .min_inner_size(960.0, 640.0)
         .build()
         .map_err(|e| format!("Failed to open remote window: {e}"))?;
-    let icon = tauri::include_image!("icons/icon.png");
-    let _ = window.set_icon(icon);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let icon = tauri::include_image!("icons/icon.png");
+        let _ = window.set_icon(icon);
+    }
+    #[cfg(target_os = "windows")]
+    let _ = window;
     Ok(label)
 }
 
