@@ -10641,9 +10641,17 @@ body.timing-marker-col-resize * {
 /* ── Desktop Remote Client (Plan B Mixed Tabs + Plan A Dedicated Window) ── */
 
 .devicePrompts.dual {
-  width: min(100%, 960px);
+  width: min(100%, 1040px);
+  margin-inline: auto;
+  align-self: center;
   flex: 0 1 510px;
   align-items: stretch;
+}
+
+.sessionPlaceholder:has(.devicePrompts.dual) .loadCaptureFile {
+  width: min(100%, 1040px);
+  margin-inline: auto;
+  align-self: center;
 }
 
 .devicePrompts.dual .devicePrompt {
