@@ -1,6 +1,6 @@
 import type {
   AnalyzerDecodeBatchRequest, AnalyzerDecodeFrameSliceRequest, AnalyzerDecodeFrameSliceResult,
-  AnalyzerFrameTableRequest, AnalyzerFrameTableWindow, CaptureCallbacks, CaptureMemoryUsage, CaptureProgress,
+  AnalyzerFrameTableRequest, AnalyzerFrameTableWindow, CaptureCallbacks, CaptureMemoryUsage, CaptureMetadata, CaptureProgress,
   CaptureSettings, CaptureSummary, CaptureTriggerMetadata, DemoAnalyzerSettings, DeviceInfo,
   GraphFrameRequest, HardwareCaptureCapabilities, HlaExtensionMetadata, OpenCaptureResult, PwmConfiguration, PwmSettings,
   SaleaeAnalyzerMetadata, SaleaeSessionMetadata, SessionView, SigrokDecoderCatalog,
@@ -280,6 +280,16 @@ export class RemoteRuntime {
     return { ...ref, session_id: this.toUiSessionId(ref.session_id) };
   }
 
+  private rewriteMetadataToUi(metadata: CaptureMetadata): CaptureMetadata {
+    if (!this.namespaced || !metadata?.source_device) return metadata;
+    return { ...metadata, source_device: this.toUiDeviceId(metadata.source_device) };
+  }
+
+  private rewriteSummaryToUi(summary: CaptureSummary): CaptureSummary {
+    if (!this.namespaced || !summary?.metadata) return summary;
+    return { ...summary, metadata: this.rewriteMetadataToUi(summary.metadata) };
+  }
+
   private rewriteWorkbenchEvent(event: WorkbenchEvent): WorkbenchEvent {
     if (!this.namespaced) return event;
     switch (event.kind) {
@@ -309,6 +319,7 @@ export class RemoteRuntime {
           update: {
             ...event.update,
             session_id: this.toUiSessionId(event.update.session_id),
+            summary: this.rewriteSummaryToUi(event.update.summary),
           },
         };
       case "capture_progress":
@@ -396,10 +407,12 @@ export class RemoteRuntime {
     }));
   }
 
-  capabilities(deviceId: string): Promise<HardwareCaptureCapabilities> {
-    return this.request<HardwareCaptureCapabilities>(
+  async capabilities(deviceId: string): Promise<HardwareCaptureCapabilities> {
+    const caps = await this.request<HardwareCaptureCapabilities>(
       `/devices/${encodeURIComponent(this.toWireDeviceId(deviceId))}/capabilities`,
     );
+    if (!this.namespaced || !caps.device_id) return caps;
+    return { ...caps, device_id: this.toUiDeviceId(caps.device_id) };
   }
 
   prepareDevice(deviceId: string): Promise<void> {
@@ -426,6 +439,7 @@ export class RemoteRuntime {
             ...session,
             id: this.toUiSessionId(session.id),
             capture: this.rewriteCaptureRefToUi(session.capture),
+            metadata: this.rewriteMetadataToUi(session.metadata),
           })),
           captures: rawListing.captures.map((job) => ({
             ...job,
@@ -433,6 +447,7 @@ export class RemoteRuntime {
             settings: job.settings
               ? { ...job.settings, device_id: this.toUiDeviceId(job.settings.device_id) }
               : undefined,
+            summary: job.summary ? this.rewriteSummaryToUi(job.summary) : null,
           })),
           hardware_busy: rawListing.hardware_busy?.map((lock) => ({
             ...lock,
@@ -818,7 +833,7 @@ export class RemoteRuntime {
       this.owned.add(id);
       this.remoteSessions.add(id);
       this.applyControlUpdate(id, { id: this.connection.client.id, name: this.connection.client.name }, null);
-      return job.summary;
+      return this.rewriteSummaryToUi(job.summary);
     } finally {
       stop();
       this.jobs.delete(id);
@@ -848,7 +863,7 @@ export class RemoteRuntime {
   async trim(id: string, request: TrimCaptureRequest) {
     const summary = await this.captureRequest<CaptureSummary>(id, "trim", request);
     this.forgetReference(id);
-    return summary;
+    return this.rewriteSummaryToUi(summary);
   }
 
   async import(file: File): Promise<OpenCaptureResult & { session_id: string }> {

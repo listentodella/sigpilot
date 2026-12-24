@@ -1,7 +1,8 @@
 import type { TFunction } from "i18next";
-import { Download, Globe, RefreshCw, Usb } from "lucide-react";
+import { Download, Globe, RefreshCw, Unplug, Usb } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import devicePattern from "../assets/start-screen/device-pattern.png";
+import remoteNetworkPattern from "../assets/start-screen/remote-network-pattern.svg";
 import { DeviceInfo } from "../lib/api";
 import type { RemoteRuntime } from "../lib/remoteRuntime";
 import { RemoteConnectForm, type ConnectedDesktopRemoteSummary } from "./RemoteConnectForm";
@@ -80,22 +81,39 @@ export function DeviceStartScreen({
 
         {desktopRemoteClient && (
           <section className="devicePrompt remoteStartPrompt">
+            <img alt="" src={remoteNetworkPattern} />
             <div className="devicePromptContent remoteStartContent">
               <div className="devicePromptHeader">
                 <Globe size={15} />
                 <span>{t("start:connectRemoteHost")}</span>
+                {desktopRemoteClient.connectedHosts.length > 0 && (
+                  <span className="remoteStartConnectedPill">
+                    <span className="remoteStatusDot online" />
+                    {desktopRemoteClient.connectedHosts.length}
+                  </span>
+                )}
               </div>
-              <p className="remoteStartSubtitle">{t("start:connectRemoteHint")}</p>
 
-              {desktopRemoteClient.connectedHosts.some((host) => host.devices.length > 0) && (
+              {desktopRemoteClient.connectedHosts.length > 0 && (
                 <div className="remoteStartDeviceGroups">
-                  {desktopRemoteClient.connectedHosts.map((host) =>
-                    host.devices.length === 0 ? null : (
-                      <div key={host.hostId} className="remoteStartDeviceGroup">
-                        <div className="remoteStartHostTitle">
+                  {desktopRemoteClient.connectedHosts.map((host) => (
+                    <div key={host.hostId} className="remoteStartDeviceGroup">
+                      <div className="remoteStartHostBar">
+                        <div className="remoteStartHostTitle" title={host.origin}>
                           <span className={`remoteStatusDot ${host.online ? "online" : "offline"}`} />
                           <span>{host.hostLabel}</span>
                         </div>
+                        <button
+                          type="button"
+                          className="remoteStartDisconnectButton"
+                          title={t("remote:clientDisconnect")}
+                          aria-label={t("remote:clientDisconnect")}
+                          onClick={() => desktopRemoteClient.onDisconnectHost(host.hostId)}
+                        >
+                          <Unplug size={12} />
+                        </button>
+                      </div>
+                      {host.devices.length > 0 && (
                         <div className="realDeviceList">
                           {host.devices.map((device) => (
                             <button
@@ -117,14 +135,15 @@ export function DeviceStartScreen({
                             </button>
                           ))}
                         </div>
-                      </div>
-                    ),
-                  )}
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
               <RemoteConnectForm
                 primaryMode="current-window"
+                variant="start-card"
                 connectedHosts={desktopRemoteClient.connectedHosts}
                 onConnectedInWindow={desktopRemoteClient.onConnectedInWindow}
                 onDisconnectHost={desktopRemoteClient.onDisconnectHost}

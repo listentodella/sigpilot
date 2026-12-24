@@ -113,6 +113,7 @@ async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
     s.prune_stale_controllers();
     let session_ids = s.workbench.session_ids();
     let remote_sessions = s.remote_sessions.lock().unwrap().clone();
+    let imported_sessions = s.imported_sessions.lock().unwrap().clone();
     let can_control = s.settings.can_edit || s.settings.can_capture;
     let mut newly_assigned = Vec::<(String, SessionControl)>::new();
     let controls_snapshot = {
@@ -166,6 +167,7 @@ async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
         });
         let pending_control_request = control.and_then(|entry| entry.pending_request.clone());
         let is_remote_session = remote_sessions.contains(&id);
+        let is_imported = imported_sessions.contains(&id);
         Some(json!({
             "id": id,
             "metadata": metadata,
@@ -174,6 +176,7 @@ async fn sessions(State(s): State<Arc<Service>>, Extension(client): Extension<Cl
             "capture": c.capture,
             "owned": is_remote_session && controlled_by_me,
             "remote_session": is_remote_session,
+            "imported": is_imported,
             "controlled_by_me": controlled_by_me,
             "controller": controller,
             "pending_control_request": pending_control_request,
@@ -724,6 +727,9 @@ async fn start_capture(
         if !s.remote_sessions.lock().unwrap().contains(&session_id) {
             return failure(StatusCode::FORBIDDEN, "Only replace a capture created remotely");
         }
+        if s.imported_sessions.lock().unwrap().contains(&session_id) {
+            return failure(StatusCode::FORBIDDEN, "Cannot overwrite an imported capture file");
+        }
         if let Err(error) = s.require_controller(&session_id, &client) {
             return failure(StatusCode::FORBIDDEN, error);
         }
@@ -919,6 +925,7 @@ async fn release(
     }
     s.workbench.release_session(&id);
     s.remote_sessions.lock().unwrap().remove(&id);
+    s.imported_sessions.lock().unwrap().remove(&id);
     s.session_controls.lock().unwrap().remove(&id);
     s.viewports.lock().unwrap().remove_session(&id);
     s.jobs.lock().unwrap().retain(|j| j.session_id != id);
@@ -1134,6 +1141,7 @@ async fn import_capture(s: Arc<Service>, client: Client, format: String, body: B
             }
         }
         work.remote_sessions.lock().unwrap().insert(id.clone());
+        work.imported_sessions.lock().unwrap().insert(id.clone());
         let control = SessionControl {
             controller_id: Some(client.id.clone()),
             controller_name: Some(client.name.clone()),

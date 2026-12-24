@@ -68,6 +68,7 @@ export interface RemoteSession {
   finalized: boolean;
   owned: boolean;
   remote_session?: boolean;
+  imported?: boolean;
   controlled_by_me?: boolean;
   controller?: RemoteSessionController | null;
   pending_control_request?: RemoteControlRequest | null;

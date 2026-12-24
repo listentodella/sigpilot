@@ -34,6 +34,7 @@ export interface RemoteConnectFormProps {
   onConnectedInWindow?: (runtime: RemoteRuntime) => void;
   onDisconnectHost?: (hostId: string) => void;
   compact?: boolean;
+  variant?: "panel" | "start-card";
 }
 
 export function RemoteConnectForm({
@@ -42,7 +43,9 @@ export function RemoteConnectForm({
   onConnectedInWindow,
   onDisconnectHost,
   compact = false,
+  variant = "panel",
 }: RemoteConnectFormProps) {
+  const isStartCard = variant === "start-card";
   const { t } = useTranslation("remote");
   const [recentHosts, setRecentHosts] = useState<RecentRemoteHost[]>(() => readRecentRemoteHosts());
   const [url, setUrl] = useState(() => readRecentRemoteHosts()[0]?.origin ?? "");
@@ -151,51 +154,72 @@ export function RemoteConnectForm({
   const canSubmit = Boolean(url.trim()) && !busy;
 
   return (
-    <div className={`remoteConnectForm ${compact ? "compact" : ""}`}>
+    <div className={`remoteConnectForm ${compact ? "compact" : ""} ${isStartCard ? "startCard" : ""}`}>
       <form onSubmit={handleSubmit} className="remoteConnectFields">
-        <label className="remoteConnectLabel">
-          <span>{t("clientUrlLabel")}</span>
-          <input
-            className="remoteSettingInput"
-            type="text"
-            value={url}
-            disabled={busy}
-            placeholder={t("clientUrlPlaceholder")}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              setNeedsCode(false);
-              setError("");
-            }}
-          />
-        </label>
+        {isStartCard ? (
+          <div className="remoteStartUrlField">
+            <Link2 size={14} className="remoteStartUrlIcon" aria-hidden="true" />
+            <input
+              className="remoteStartUrlInput"
+              type="text"
+              aria-label={t("clientUrlLabel")}
+              value={url}
+              disabled={busy}
+              placeholder={t("clientUrlPlaceholder")}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                setNeedsCode(false);
+                setError("");
+              }}
+            />
+          </div>
+        ) : (
+          <label className="remoteConnectLabel">
+            <span>{t("clientUrlLabel")}</span>
+            <input
+              className="remoteSettingInput"
+              type="text"
+              value={url}
+              disabled={busy}
+              placeholder={t("clientUrlPlaceholder")}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                setNeedsCode(false);
+                setError("");
+              }}
+            />
+          </label>
+        )}
 
         {needsCode && (
           <div className="remoteConnectAuthBox">
             <p className="remoteConnectAuthHint">{t("clientProtectedPrompt")}</p>
-            <label className="remoteConnectLabel">
-              <span>{t("clientNameLabel")}</span>
-              <input
-                className="remoteSettingInput"
-                type="text"
-                maxLength={80}
-                value={name}
-                disabled={busy}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </label>
-            <label className="remoteConnectLabel">
-              <span>{t("code")}</span>
-              <input
-                className="remoteSettingInput"
-                type="password"
-                autoComplete="off"
-                autoFocus
-                maxLength={128}
-                value={code}
-                disabled={busy}
-                onChange={(event) => setCode(event.target.value)}
-              />
-            </label>
+            <div className={isStartCard ? "remoteConnectAuthGrid" : "remoteConnectAuthStack"}>
+              <label className="remoteConnectLabel">
+                <span>{t("clientNameLabel")}</span>
+                <input
+                  className="remoteSettingInput"
+                  type="text"
+                  maxLength={80}
+                  value={name}
+                  disabled={busy}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </label>
+              <label className="remoteConnectLabel">
+                <span>{t("code")}</span>
+                <input
+                  className="remoteSettingInput"
+                  type="password"
+                  autoComplete="off"
+                  autoFocus
+                  maxLength={128}
+                  value={code}
+                  disabled={busy}
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </label>
+            </div>
           </div>
         )}
 
@@ -236,6 +260,7 @@ export function RemoteConnectForm({
                 type="button"
                 className="saleaeSecondaryButton"
                 disabled={!canSubmit}
+                title={t("clientWindowHint")}
                 onClick={() => void openInNewWindow()}
               >
                 <ExternalLink size={14} />
@@ -245,9 +270,11 @@ export function RemoteConnectForm({
           )}
         </div>
 
-        <p className="remoteConnectModeHint">
-          {primaryMode === "new-window" ? t("clientWindowHint") : t("clientMixedHint")}
-        </p>
+        {!isStartCard && (
+          <p className="remoteConnectModeHint">
+            {primaryMode === "new-window" ? t("clientWindowHint") : t("clientMixedHint")}
+          </p>
+        )}
 
         {error && (
           <p className="remoteConnectError" role="alert">
@@ -258,9 +285,9 @@ export function RemoteConnectForm({
 
       {recentHosts.length > 0 && (
         <div className="remoteRecentSection">
-          <div className="remoteRecentHeader">{t("clientRecentHosts")}</div>
+          {!isStartCard && <div className="remoteRecentHeader">{t("clientRecentHosts")}</div>}
           <div className="remoteRecentList">
-            {recentHosts.map((host) => (
+            {recentHosts.slice(0, isStartCard ? 4 : recentHosts.length).map((host) => (
               <div key={host.origin} className="remoteRecentChip">
                 <button
                   type="button"
@@ -273,7 +300,7 @@ export function RemoteConnectForm({
                     setError("");
                   }}
                 >
-                  <Link2 size={12} />
+                  <Link2 size={11} />
                   <span>{host.label}</span>
                 </button>
                 <button
@@ -291,7 +318,7 @@ export function RemoteConnectForm({
         </div>
       )}
 
-      {connectedHosts.length > 0 && (
+      {!isStartCard && connectedHosts.length > 0 && (
         <div className="remoteConnectedSection">
           <div className="remoteRecentHeader">{t("clientConnectedHosts")}</div>
           <div className="remoteConnectedList">

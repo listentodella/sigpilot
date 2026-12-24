@@ -2080,7 +2080,9 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       ? activeSession.deviceSettings.analogChannels.length
       : analogChannelCountForCapabilities(selectedCapabilities);
     if (!digitalCount && !analogCount) return null;
-    const model = activeSession?.readOnly ? activeSession.summary?.metadata.source_device ?? "capture"
+    const rawModelSource = activeSession?.summary?.metadata.source_device;
+    const cleanModelSource = rawModelSource ? (parseRemoteDeviceKey(rawModelSource)?.deviceId ?? rawModelSource) : "capture";
+    const model = activeSession?.readOnly ? cleanModelSource
       : selectedCapabilities?.profile_model ?? selected?.profile_model ?? selected?.product
         ?? (selected ? `${selected.kind}-${selected.vid}-${selected.pid}` : "capture");
     return {
@@ -2552,14 +2554,22 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
                 ? job.summary : { metadata: record.metadata, bytes: record.bytes };
               const was = previous.get(record.id);
               const same = was?.capture_id === record.capture.capture_id;
-              const nextReadOnly = !record.owned || !targetRemote.connection.can_capture || (!job && (!existing || existing.readOnly));
+              const isImported = record.imported === true || (record.imported === undefined && !job && (!existing || existing.readOnly));
+              const nextReadOnly = !record.owned || !targetRemote.connection.can_capture || isImported;
               if (existing && same && existing.busy === busy && existing.readOnly === nextReadOnly &&
                 existing.summary?.metadata.sample_count === summary.metadata.sample_count &&
                 existing.summary.metadata.trigger?.sample_index === summary.metadata.trigger?.sample_index) continue;
-              const title = record.metadata.source_device || targetRemote.toWireSessionId(record.id);
               const defaultDeviceId = record.metadata.source_device
                 ? targetRemote.toUiDeviceId(record.metadata.source_device)
                 : targetRemote.toUiDeviceId(DEFAULT_DEVICE_ID);
+              const hostDevices = remote
+                ? devices
+                : (desktopRemotesRef.current.find((h) => h.runtime === targetRemote)?.devices ?? []);
+              const matchedDeviceLabel = hostDevices.find((d) => d.id === defaultDeviceId)?.label;
+              const rawSourceDevice = record.metadata.source_device
+                ? (parseRemoteDeviceKey(record.metadata.source_device)?.deviceId ?? record.metadata.source_device)
+                : "";
+              const title = matchedDeviceLabel || rawSourceDevice || targetRemote.toWireSessionId(record.id);
               const session = existing ?? makeSession(record.id, title, defaultDeviceId);
               if (!existing && job?.owned && job.settings && job.settings.device_id === defaultDeviceId) {
                 session.settings = job.settings;
@@ -2869,7 +2879,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
     return () => {
       cancelled = true;
     };
-  }, [selectedDevice, devices, selected?.logic_mode, selected?.pid, selected?.usb_speed, selected?.vid]);
+  }, [selectedDevice, allDevices, selected?.logic_mode, selected?.pid, selected?.usb_speed, selected?.vid]);
 
   useEffect(() => {
     if (!activeSession || activeSession.readOnly || !selectedCapabilities) return;

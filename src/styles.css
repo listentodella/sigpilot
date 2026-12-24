@@ -10641,46 +10641,73 @@ body.timing-marker-col-resize * {
 /* ── Desktop Remote Client (Plan B Mixed Tabs + Plan A Dedicated Window) ── */
 
 .devicePrompts.dual {
-  width: min(100%, 980px);
+  width: min(100%, 960px);
+  flex: 0 1 510px;
   align-items: stretch;
 }
 
 .devicePrompts.dual .devicePrompt {
   min-width: 320px;
+  border-radius: 6px;
+}
+
+.devicePrompts.dual .devicePrompt img {
+  flex: 0 0 54%;
+  min-height: 140px;
+}
+
+.devicePrompts.dual .devicePromptContent {
+  flex: 1 1 auto;
+  width: min(100%, 408px);
+  padding: 16px 24px 18px;
 }
 
 .devicePromptHeader {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--on-background-0);
 }
 
+.devicePromptHeader > svg {
+  color: var(--on-background-20);
+  flex: none;
+}
+
 .remoteStartPrompt {
-  overflow: auto;
+  overflow: clip;
 }
 
 .remoteStartContent {
-  width: 100%;
-  flex: 1 1 auto;
-  padding: 20px 24px 24px;
-  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  gap: 10px;
 }
 
-.remoteStartSubtitle {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--on-background-20);
+.remoteStartConnectedPill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-20);
+  background: var(--background-20);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--on-background-10);
 }
 
 .remoteStartDeviceGroups {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 6px;
+  gap: 8px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border-20);
 }
 
@@ -10690,13 +10717,120 @@ body.timing-marker-col-resize * {
   gap: 6px;
 }
 
+.remoteStartHostBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .remoteStartHostTitle {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 11.5px;
+  font-family: var(--font-mono);
   font-weight: 600;
   color: var(--on-background-20);
+}
+
+.remoteStartHostTitle span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remoteStartDisconnectButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--on-background-30);
+  cursor: pointer;
+}
+
+.remoteStartDisconnectButton:hover {
+  border-color: var(--border-20);
+  background: var(--hover-background);
+  color: var(--on-background-0);
+}
+
+.remoteStartUrlField {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-20);
+  border-radius: 5px;
+  background: var(--background-20);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.remoteStartUrlField:focus-within {
+  border-color: var(--selected-highlight);
+  box-shadow: 0 0 0 1px rgba(89, 168, 255, 0.25);
+}
+
+.remoteStartUrlIcon {
+  color: var(--on-background-30);
+  flex: none;
+}
+
+.remoteStartUrlInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--on-background-0);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.remoteStartUrlInput::placeholder {
+  color: var(--on-background-30);
+}
+
+.remoteConnectAuthStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remoteConnectAuthGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.remoteConnectForm.startCard {
+  gap: 9px;
+}
+
+.remoteConnectForm.startCard .remoteConnectFields {
+  gap: 8px;
+}
+
+.remoteConnectForm.startCard .remoteConnectActions {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.remoteConnectForm.startCard .remoteConnectActions button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .remotePanelTabs {

@@ -243,3 +243,129 @@ test("mixed desktop mode namespaces multiple remote hosts without colliding with
   setActiveDesktopRemoteRuntime(null);
   assert.equal(activeRemoteRuntime(), null);
 });
+
+test("mixed desktop mode preserves namespaced source_device and supports re-capture in the same remote tab", async (context) => {
+  let captureSeq = 0;
+  const captureRequests: Array<{ session_id: string; replace?: { session_id: string; capture_id: string; data_revision: string }; settings: { device_id: string } }> = [];
+  const wireSession = "remote-0123456789abcdef0123456789abcdef";
+  const wireDevice = "usb:16c0:05dc:1:60";
+
+  const transport: RemoteTransport = {
+    async request(path, body) {
+      if (path === `/devices/${encodeURIComponent(wireDevice)}/capabilities`) {
+        return Response.json({ device_id: wireDevice, max_channels: 16 });
+      }
+      if (path === "/captures") {
+        captureSeq += 1;
+        captureRequests.push(body as (typeof captureRequests)[number]);
+        return Response.json({
+          id: `job-${captureSeq}`,
+          session_id: wireSession,
+          state: "completed",
+          error: null,
+          owned: true,
+          summary: {
+            bytes: 1024,
+            metadata: {
+              sample_count: 1024,
+              sample_rate_hz: 25_000_000,
+              channel_count: 8,
+              unitsize: 1,
+              source_device: wireDevice,
+              captured_at: `2026-12-24T00:00:0${captureSeq}Z`,
+              labels: [],
+            },
+          },
+        });
+      }
+      if (path === `/sessions/${wireSession}/context`) {
+        return Response.json({
+          session_id: wireSession,
+          capture_id: `cap-${captureSeq}`,
+          data_revision: String(captureSeq),
+        });
+      }
+      if (path === "/sessions") {
+        return Response.json({
+          sessions: [
+            {
+              id: wireSession,
+              metadata: { sample_count: 1024, sample_rate_hz: 25_000_000, channel_count: 8, unitsize: 1, source_device: wireDevice, captured_at: "2026-12-24T00:00:02Z", labels: [] },
+              bytes: 1024,
+              finalized: true,
+              capture: { session_id: wireSession, capture_id: `cap-${captureSeq}`, data_revision: String(captureSeq) },
+              owned: true,
+              remote_session: true,
+              imported: false,
+              controlled_by_me: true,
+              controller: { id: "c1", name: "Desktop" },
+            },
+          ],
+          captures: [],
+          clients: [{ id: "c1", name: "Desktop", online: true }],
+          hardware_busy: [],
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    },
+  };
+
+  const host = new RemoteRuntime(
+    { client: { id: "c1", name: "Desktop" }, share_mode: "public_view", can_capture: true, can_edit: true },
+    { hostId: "rh-recap", origin: "http://10.2.2.180:10532", hostLabel: "10.2.2.180:10532", transport, namespaced: true },
+  );
+  context.after(() => host.dispose());
+
+  const uiSession = remoteSessionKey("rh-recap", wireSession);
+  const uiDevice = remoteDeviceKey("rh-recap", wireDevice);
+
+  // Capabilities preserve UI device namespace
+  const caps = await host.capabilities(uiDevice);
+  assert.equal(caps.device_id, uiDevice);
+
+  const settings = {
+    device_id: uiDevice,
+    sample_rate_hz: 25_000_000,
+    channel_count: 8,
+    enabled_channels: [0, 1, 2, 3],
+    duration_ms: 10,
+    buffer_size_mb: 64,
+    decode_cross: true,
+    threshold_volts: 2.0,
+    external_trigger_mode: "Close" as const,
+    mode: "Stream" as const,
+    trigger_enabled: false,
+    trigger_channel: 0,
+    trigger_kind: "Rising" as const,
+    trigger_high_mask: 0,
+    trigger_low_mask: 0,
+    trigger_position_percent: 50,
+    glitch_filter_enabled: false,
+    clock_edge: false,
+    trigger_out_enabled: false,
+  };
+
+  // Capture #1: sends raw wire session_id & device_id, returns UI-namespaced source_device
+  const summary1 = await host.start(uiSession, settings, {}, []);
+  assert.equal(summary1.metadata.source_device, uiDevice);
+  assert.equal(captureRequests[0].session_id, wireSession);
+  assert.equal(captureRequests[0].settings.device_id, wireDevice);
+  assert.equal(captureRequests[0].replace, undefined);
+
+  // Capture #2 in the SAME tab: sends replace with wire session_id & capture_id, preserves UI source_device
+  const summary2 = await host.start(uiSession, { ...settings, device_id: summary1.metadata.source_device }, {}, []);
+  assert.equal(summary2.metadata.source_device, uiDevice);
+  assert.equal(captureRequests[1].session_id, wireSession);
+  assert.equal(captureRequests[1].settings.device_id, wireDevice);
+  assert.deepEqual(captureRequests[1].replace, {
+    session_id: wireSession,
+    capture_id: "cap-1",
+    data_revision: "1",
+  });
+
+  // Subsequent list() also preserves UI-namespaced metadata.source_device and imported=false
+  const listing = await host.list();
+  assert.equal(listing.sessions[0].metadata.source_device, uiDevice);
+  assert.equal(listing.sessions[0].imported, false);
+});
+
