@@ -1189,14 +1189,19 @@ impl CaptureController for HardwareController {
                         .map_err(|e| e.to_string())?;
                     return serde_json::to_value(cfg).map_err(|e| e.to_string());
                 }
-                if sigpilot_core::kingst_la2016::owns(&device_id)
-                    || sigpilot_core::saleae_logic_pro::owns(&device_id)
-                {
+                if sigpilot_core::saleae_logic_pro::owns(&device_id) {
                     return Err("PWM output is not supported for this device".into());
                 }
                 let mut sink = |event: DiagnosticEvent| {
                     eprintln!("[diag:{}] {}", event.phase, event.message);
                 };
+                if sigpilot_core::kingst_la2016::owns(&device_id) {
+                    let cfg = sigpilot_core::kingst_la2016::configure_pwm(
+                        &device_id, &settings, &mut sink,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return serde_json::to_value(cfg).map_err(|e| e.to_string());
+                }
                 if let Err(err) = devices.prepare(&device_id, &mut sink) {
                     devices.invalidate(&device_id);
                     return Err(err.to_string());
@@ -1277,7 +1282,8 @@ impl CaptureController for HardwareController {
                     let buffer_limit = Arc::new(AtomicBool::new(false));
                     let progress_buffer_limit = buffer_limit.clone();
                     let progress_has_sample_limit =
-                        !sigpilot_core::kingst_la2016::owns(&settings.device_id)
+                        !(sigpilot_core::kingst_la2016::owns(&settings.device_id)
+                            && matches!(settings.mode, CaptureMode::Stream))
                             && !(sigpilot_core::saleae_logic_pro::owns(&settings.device_id)
                                 && matches!(settings.mode, CaptureMode::Stream));
 
@@ -1441,12 +1447,13 @@ impl CaptureController for HardwareController {
                             &mut samples,
                         )
                     } else if sigpilot_core::kingst_la2016::owns(&settings.device_id) {
-                        sigpilot_core::kingst_la2016::capture(
+                        sigpilot_core::kingst_la2016::capture_with_trigger(
                             &settings.device_id,
                             &settings,
                             &cancel,
                             &mut started,
                             &mut samples,
+                            &mut triggered,
                             &mut diagnostics,
                             &mut progress,
                         )

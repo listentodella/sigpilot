@@ -23,7 +23,10 @@ use sigpilot_core::{
 use crate::{
     convert_ops::{convert_capture, OutputFormat},
     decode_ops::{run_decode, DecodeOptions},
-    device_ops::{execute_capture, list_all_devices, CaptureOptions, RequestedMode},
+    device_ops::{
+        execute_capture, execute_pwm, list_all_devices, parse_trigger_spec, CaptureOptions,
+        PwmOptions, RequestedMode,
+    },
     hla_ops::{install_hla, list_installed_hlas, remove_hla},
     measure_ops::{inspect_file, measure_channel, query_edges},
     parse::{
@@ -61,6 +64,7 @@ fn run() -> Result<()> {
     match cmd {
         "devices" => cmd_devices(rest),
         "capture" => cmd_capture(rest),
+        "pwm" => cmd_pwm(rest),
         "info" => cmd_info(rest),
         "decode" => cmd_decode(rest),
         "measure" => cmd_measure(rest),
@@ -85,6 +89,7 @@ USAGE:
 COMMANDS:
   devices   Enumerate attached logic analyzers (Saleae / Kingst / PXLogic / Demo) and capabilities
   capture   Capture digital signals to unified .sigcap (or .sal/.vcd/.sr) with signal health summary
+  pwm       Configure hardware PWM output generator (PXLogic PWM0 / Kingst PWM1 & PWM2)
   info      Inspect metadata and per-channel activity of a .sigcap / .sal / .pxl / .pxcap file
   decode    Decode SPI / I2C / I3C / UART via Saleae native LLA and optional Python HLA
   measure   Measure exact pulse widths, duty cycle, and frequency on a channel
@@ -205,6 +210,8 @@ fn cmd_capture(args: &[String]) -> Result<()> {
     let mut mode = RequestedMode::Auto;
     let mut threshold_volts: Option<f64> = None;
     let mut buffer_size_mb: u64 = 64;
+    let mut trigger_spec: Option<String> = None;
+    let mut trigger_pos: u8 = 50;
     let mut labels = BTreeMap::new();
     let mut name: Option<String> = None;
     let mut notes: Option<String> = None;
@@ -229,6 +236,8 @@ OPTIONS:
   -m, --mode <MODE>        Capture mode: auto | buffer | stream (default: auto)
       --threshold <VOLTS>  Logic threshold voltage (e.g. 3.3, 1.8V)
       --buffer-mb <MB>     Maximum memory buffer in MiB (default: 64)
+      --trigger <SPEC>     Hardware trigger (PXLogic / Kingst Buffer), e.g. 0:rising or D0:falling,D1:high
+      --trigger-pos <PCT>  Pre-trigger capture ratio 0..100% (default: 50)
   -l, --label <CH=NAME>    Channel label mapping (e.g. 0=SCLK,1=MOSI,2=MISO,3=CS; repeatable)
       --name <TEXT>        Session name stored in capture metadata
       --notes <TEXT>       Notes stored in capture metadata
@@ -254,6 +263,12 @@ OPTIONS:
             "--buffer-mb" => {
                 buffer_size_mb = take_value(args, &mut i, "--buffer-mb")?.parse()?;
             }
+            "--trigger" => {
+                trigger_spec = Some(take_value(args, &mut i, "--trigger")?);
+            }
+            "--trigger-pos" => {
+                trigger_pos = take_value(args, &mut i, "--trigger-pos")?.parse()?;
+            }
             "-l" | "--label" | "--labels" => {
                 parse_labels(&take_value(args, &mut i, "--label")?, &mut labels)?;
             }
@@ -267,6 +282,11 @@ OPTIONS:
         i += 1;
     }
 
+    let trigger = match trigger_spec {
+        Some(spec) => Some(parse_trigger_spec(&spec, trigger_pos)?),
+        None => None,
+    };
+
     let opts = CaptureOptions {
         device,
         allow_demo,
@@ -276,6 +296,7 @@ OPTIONS:
         mode,
         threshold_volts,
         buffer_size_mb,
+        trigger,
         labels,
         name,
         notes,
@@ -302,9 +323,118 @@ OPTIONS:
         summary.out_path.display(),
         summary.out_bytes,
     );
+    if let Some(trig) = &summary.trigger {
+        let trig_ms = if summary.sample_rate_hz > 0 {
+            trig.sample_index as f64 * 1_000.0 / summary.sample_rate_hz as f64
+        } else {
+            0.0
+        };
+        let kind_label = trig
+            .kind
+            .map(|k| format!("{k:?}"))
+            .unwrap_or_else(|| "Trigger".to_string());
+        println!(
+            "Trigger: D{} ({kind_label}) @ sample {} ({:.6} ms)",
+            trig.channel, trig.sample_index, trig_ms
+        );
+    }
     print_channel_table(&summary.channels);
     for w in &summary.warnings {
         eprintln!("warning: {w}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// pwm
+// ---------------------------------------------------------------------------
+
+fn cmd_pwm(args: &[String]) -> Result<()> {
+    let mut device: Option<String> = None;
+    let mut allow_demo = false;
+    let mut channel: u8 = 0;
+    let mut enabled = true;
+    let mut frequency_hz: f64 = 1_000.0;
+    let mut duty_percent: f64 = 50.0;
+    let mut verbose = false;
+    let mut json_out = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "\
+USAGE: sigpilot pwm [OPTIONS]
+
+Configure hardware PWM generator (PXLogic PWM0 up to 1 MHz; Kingst PWM1/PWM2 up to 20 MHz).
+
+OPTIONS:
+  -d, --device <SEL>     Device ID, vendor alias (kingst|pxlogic|demo), or model substring
+      --allow-demo       Fall back to Demo if no physical USB analyzer is attached
+  -c, --channel <IDX>    PWM output channel index: 0 (PWM0/PWM1, default) or 1 (Kingst PWM2)
+  -f, --freq <HZ>        Output frequency (e.g. 1k, 100k, 1M, 20M; default: 1k)
+      --duty <PERCENT>   Duty cycle 0..100% (default: 50)
+      --off | --disable  Disable the selected PWM output channel
+  -v, --verbose          Print driver/prepare diagnostic events to stderr
+      --json             Emit structured JSON configuration"
+                );
+                return Ok(());
+            }
+            "-d" | "--device" => device = Some(take_value(args, &mut i, "--device")?),
+            "--allow-demo" => allow_demo = true,
+            "-c" | "--channel" => {
+                channel = take_value(args, &mut i, "--channel")?.parse()?;
+            }
+            "-f" | "--freq" | "--frequency" => {
+                frequency_hz = parse_rate_hz(&take_value(args, &mut i, "--freq")?)? as f64;
+            }
+            "--duty" => {
+                duty_percent = take_value(args, &mut i, "--duty")?.parse()?;
+            }
+            "--off" | "--disable" => enabled = false,
+            "--on" | "--enable" => enabled = true,
+            "-v" | "--verbose" => verbose = true,
+            "--json" => json_out = true,
+            other => bail!("unknown option '{other}' for `sigpilot pwm`"),
+        }
+        i += 1;
+    }
+
+    let opts = PwmOptions {
+        device,
+        allow_demo,
+        channel,
+        enabled,
+        frequency_hz,
+        duty_percent,
+        verbose,
+    };
+    let registry = DeviceRegistry::with_builtin_drivers();
+    let result = execute_pwm(&registry, &opts)?;
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
+    let cfg = &result.configuration;
+    if cfg.enabled {
+        println!(
+            "PWM{} enabled on {} ({}): {:.2} Hz, {:.2}% duty (period={} ticks, high={} ticks)",
+            result.channel,
+            result.label,
+            result.device_id,
+            cfg.effective_frequency_hz,
+            cfg.effective_duty_percent,
+            cfg.period_ticks,
+            cfg.high_ticks,
+        );
+    } else {
+        println!(
+            "PWM{} disabled on {} ({})",
+            result.channel, result.label, result.device_id
+        );
     }
     Ok(())
 }

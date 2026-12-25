@@ -151,13 +151,10 @@ impl Default for HardwareTriggerRegistry {
                 }))
                 .expect("bounded builtin profile");
         }
+        registry
+            .register(Arc::new(KingstCompiler { guard_phase: None }))
+            .expect("bounded builtin kingst profile");
         for (id, driver, model, source) in [
-            (
-                "kingst-la2016-no-trigger-v1",
-                "kingst-la2016",
-                "Kingst current capture path",
-                "crates/sigpilot-core/src/kingst_la2016.rs",
-            ),
             (
                 "saleae-logic-pro-no-trigger-v1",
                 "saleae-logic-pro",
@@ -553,6 +550,286 @@ impl HardwareTriggerCompiler for PxlogicCompiler {
         Ok(result)
     }
 }
+pub struct KingstCompiler {
+    pub guard_phase: Option<Phase>,
+}
+impl KingstCompiler {
+    pub const PROFILE_ID: &'static str = "kingst-la2016-buffer-v1";
+}
+impl HardwareTriggerCompiler for KingstCompiler {
+    fn descriptor(&self) -> Value {
+        let model = sigpilot_core::kingst_la2016::la2016_model();
+        let rates: Vec<ExactU64> = sigpilot_core::kingst_la2016::model_sample_rates(model.samplerate)
+            .into_iter()
+            .map(ExactU64)
+            .collect();
+        let min_rate = rates.last().copied().unwrap_or(ExactU64(model.samplerate));
+        json!({
+            "profile_id": Self::PROFILE_ID,
+            "version": "1",
+            "driver_id": "kingst-la2016",
+            "model": model.name,
+            "offline_profile": true,
+            "usb_identity": {
+                "vid": ExactU64(sigpilot_core::kingst_la2016::KINGST_VID as u64),
+                "pid": ExactU64(sigpilot_core::kingst_la2016::KINGST_PID as u64),
+                "usb_speed": "high"
+            },
+            "encoding": "kingst_reg_trigger_v1",
+            "event_types": ["edge", "level"],
+            "max_stages": 1,
+            "pulse_width_comparator": false,
+            "holdoff": false,
+            "additional_level_guard_phase": self.guard_phase,
+            "guard_phase_verification": if self.guard_phase.is_some() { "trusted_host_contract" } else { "unverified" },
+            "hardware_verified": false,
+            "sampling_quantization": "exact_supported_rates_only",
+            "trigger_timing_quantization": "unverified",
+            "source_paths": ["crates/sigpilot-core/src/kingst_la2016.rs"],
+            "channel_modes": [{
+                "id": format!("KINGST_BUFFER{}", model.channels),
+                "mode": TargetMode::Buffer,
+                "max_channels": model.channels,
+                "min_sample_rate_hz": min_rate,
+                "max_sample_rate_hz": ExactU64(model.samplerate),
+                "sample_rates_hz": rates
+            }]
+        })
+    }
+
+    fn compile(
+        &self,
+        target: &HardwareTriggerTarget,
+        rule: &TriggerRule,
+        cancel: &AtomicBool,
+    ) -> Result<TriggerCompilation> {
+        let mut result = target_validation(target, rule)?;
+        if matches!(
+            result.status,
+            CompilationStatus::InvalidModel | CompilationStatus::ProvenUnsatisfiable
+        ) {
+            return Ok(result);
+        }
+        let model = sigpilot_core::kingst_la2016::la2016_model();
+        if target.mode != TargetMode::Buffer {
+            result.issues.push(issue(
+                "target.mode",
+                "MODE_UNSUPPORTED",
+                "Kingst LA2016 hardware triggering requires Buffer mode (on-device SDRAM)",
+            ));
+        }
+        if target.channel_count == 0 || target.channel_count > model.channels {
+            result.issues.push(issue(
+                "target.channel_count",
+                "CHANNEL_COUNT_WOULD_BE_CLAMPED",
+                "requested channel count exceeds LA2016 16-channel capacity",
+            ));
+        }
+        let supported_rates = sigpilot_core::kingst_la2016::model_sample_rates(model.samplerate);
+        if !supported_rates.contains(&target.sample_rate_hz.0) {
+            result.issues.push(issue(
+                "target.sample_rate_hz",
+                "SAMPLERATE_UNSUPPORTED",
+                "rate is not in the LA2016 exact sample-rate table",
+            ));
+        }
+        if rule.steps.len() != 1 {
+            result.issues.push(issue(
+                "steps",
+                "STAGE_COUNT_UNSUPPORTED",
+                "Kingst REG_TRIGGER supports a single trigger stage",
+            ));
+        }
+        if rule.holdoff_samples.0 > 0 {
+            result.issues.push(issue(
+                "holdoff_samples",
+                "HOLDOFF_UNSUPPORTED",
+                "Kingst REG_TRIGGER has no holdoff field",
+            ));
+        }
+        for (i, step) in rule.steps.iter().enumerate() {
+            if matches!(step.event, Event::PulseWidth { .. }) {
+                result.issues.push(issue(
+                    format!("steps[{i}].event"),
+                    "PULSE_WIDTH_COMPARATOR_UNSUPPORTED",
+                    "Kingst REG_TRIGGER does not have a pulse-width comparator",
+                ));
+            }
+        }
+        if !result.issues.is_empty() {
+            return Ok(result);
+        }
+
+        let step = &rule.steps[0];
+        let channel = step.event.channel();
+        let mut normalizations = vec![];
+        let mut unresolved = vec![];
+        let mut kind = match step.event {
+            Event::Edge { direction, .. } => {
+                if direction == EdgeDirection::Rising {
+                    TriggerKind::Rising
+                } else {
+                    TriggerKind::Falling
+                }
+            }
+            Event::Level { high, .. } => {
+                if high {
+                    TriggerKind::High
+                } else {
+                    TriggerKind::Low
+                }
+            }
+            _ => unreachable!(),
+        };
+        let mut high_mask = 0u32;
+        let mut low_mask = 0u32;
+        let mut levels: BTreeMap<u8, BTreeSet<bool>> = BTreeMap::new();
+        for (i, guard) in step.guards.iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                return Err(AnalysisError::Cancelled);
+            }
+            let path = format!("steps[0].guards[{i}]");
+            if guard.channel == channel {
+                match step.event {
+                    Event::Edge { .. } => normalizations.push(issue(
+                        path,
+                        "ENTAILED_GUARD_REMOVED",
+                        "guard is implied by the selected edge and phase",
+                    )),
+                    Event::Level { .. } if guard.phase == Phase::After => normalizations.push(issue(
+                        path,
+                        "ENTAILED_GUARD_REMOVED",
+                        "after-phase primary level is implied by the level event",
+                    )),
+                    Event::Level { high, .. } if guard.high != high => {
+                        kind = if high {
+                            TriggerKind::Rising
+                        } else {
+                            TriggerKind::Falling
+                        };
+                        normalizations.push(issue(
+                            path,
+                            "LEVEL_TRANSITION_REDUCED_TO_EDGE",
+                            "primary before/after levels require the corresponding edge",
+                        ));
+                    }
+                    Event::Level { .. } => result.issues.push(issue(
+                        path,
+                        "PREVIOUS_SAMPLE_LEVEL_UNSUPPORTED",
+                        "a stable primary before-level cannot be encoded by an immediate level mask",
+                    )),
+                    _ => unreachable!(),
+                }
+                continue;
+            }
+            levels.entry(guard.channel).or_default().insert(guard.high);
+            match self.guard_phase {
+                Some(phase) if phase != guard.phase => result.issues.push(issue(
+                    path,
+                    "GUARD_PHASE_UNSUPPORTED",
+                    "profile evaluates additional levels at a different phase",
+                )),
+                None => unresolved.push(issue(
+                    path,
+                    "GUARD_PHASE_UNVERIFIED",
+                    "register mapping is known; FPGA guard sampling phase requires verification",
+                )),
+                _ => {}
+            }
+            if guard.high {
+                high_mask |= 1u32 << guard.channel;
+            } else {
+                low_mask |= 1u32 << guard.channel;
+            }
+        }
+        if levels.values().any(|values| values.len() > 1) {
+            result.issues.push(issue(
+                "steps[0].guards",
+                "GUARD_PHASE_ENCODING_CONFLICT",
+                "valid before/after transitions cannot be flattened into contradictory same-sample masks",
+            ));
+        }
+        if !result.issues.is_empty() {
+            return Ok(result);
+        }
+
+        let settings = CaptureSettings {
+            channel_count: target.channel_count,
+            enabled_channels: result.target.enabled_channels.clone(),
+            sample_rate_hz: target.sample_rate_hz.0,
+            mode: CaptureMode::Buffer,
+            trigger_enabled: true,
+            trigger_channel: channel,
+            trigger_kind: match kind {
+                TriggerKind::Rising => CaptureTriggerKind::Rising,
+                TriggerKind::Falling => CaptureTriggerKind::Falling,
+                TriggerKind::High => CaptureTriggerKind::High,
+                TriggerKind::Low => CaptureTriggerKind::Low,
+            },
+            trigger_high_mask: high_mask,
+            trigger_low_mask: low_mask,
+            ..Default::default()
+        };
+        let cfg = sigpilot_core::kingst_la2016::build_trigger_config(
+            &result.target.enabled_channels,
+            model.channels,
+            model.memory_bits,
+            &settings,
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
+        let sampling = sigpilot_core::kingst_la2016::build_sampling_config(
+            model,
+            target.sample_rate_hz.0,
+            1_000,
+            true,
+            settings.trigger_position_percent,
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
+        let base = sigpilot_core::kingst_la2016::REG_TRIGGER as u64;
+        let artifact = TriggerArtifact {
+            schema_version: "1".into(),
+            profile_version: "1".into(),
+            driver_id: "kingst-la2016".into(),
+            target: result.target.clone(),
+            rule: rule.clone(),
+            selected_channel_mode: format!("KINGST_BUFFER{}", model.channels),
+            settings_patch: TriggerSettingsPatch {
+                trigger_enabled: true,
+                trigger_channel: channel,
+                trigger_kind: kind,
+                trigger_high_mask: (high_mask as u64).into(),
+                trigger_low_mask: (low_mask as u64).into(),
+            },
+            trigger_registers: [
+                ("REG_TRIGGER_CHANNELS", base, cfg.channels),
+                ("REG_TRIGGER_ENABLED", base + 4, cfg.enabled),
+                ("REG_TRIGGER_LEVEL", base + 8, cfg.level),
+                ("REG_TRIGGER_HIGH_OR_FALLING", base + 12, cfg.high_or_falling),
+            ]
+            .into_iter()
+            .map(|(symbol, address, value)| TriggerRegister {
+                symbol: symbol.into(),
+                address: address.into(),
+                value: (value as u64).into(),
+            })
+            .collect(),
+            clock_mode: 0.into(),
+            clock_divider: (sampling.divider as u64).into(),
+            normalizations,
+            unresolved_semantics: unresolved,
+        };
+        if artifact.unresolved_semantics.is_empty() {
+            result.status = CompilationStatus::Supported;
+            result.artifact = Some(artifact);
+        } else {
+            result.status = CompilationStatus::Unverified;
+            result.issues = artifact.unresolved_semantics.clone();
+            result.candidate_encoding = Some(artifact);
+        }
+        Ok(result)
+    }
+}
+
 struct NoTriggerCompiler {
     id: String,
     driver: String,
@@ -636,7 +913,6 @@ mod tests {
             .all(|d| d["hardware_verified"] == false && d["offline_profile"] == true));
         assert!(registry.register(Arc::new(compiler(None))).is_err());
         for id in [
-            "kingst-la2016-no-trigger-v1",
             "saleae-logic-pro-no-trigger-v1",
             "fake-no-trigger-v1",
         ] {
@@ -648,7 +924,37 @@ mod tests {
             assert!(result.artifact.is_none());
             assert!(result.candidate_encoding.is_none());
         }
+        assert!(registry.get(KingstCompiler::PROFILE_ID).is_some());
         assert!(registry.get("invented-profile").is_none());
+    }
+
+    #[test]
+    fn kingst_la2016_compiler_supports_buffer_triggers_and_rejects_stream_mode() {
+        let registry = HardwareTriggerRegistry::default();
+        let kingst = registry.get(KingstCompiler::PROFILE_ID).unwrap();
+        let mut t = HardwareTriggerTarget {
+            profile_id: KingstCompiler::PROFILE_ID.into(),
+            mode: TargetMode::Buffer,
+            channel_count: 16,
+            enabled_channels: vec![0, 1, 2],
+            sample_rate_hz: 50_000_000.into(),
+        };
+        let compiled = compile_checked(kingst.as_ref(), &t, &edge(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(compiled.status, CompilationStatus::Supported);
+        let artifact = compiled.artifact.unwrap();
+        assert_eq!(artifact.driver_id, "kingst-la2016");
+        assert_eq!(artifact.selected_channel_mode, "KINGST_BUFFER16");
+        assert_eq!(artifact.clock_divider.0, 4);
+        assert_eq!(register_value(&artifact, "REG_TRIGGER_CHANNELS"), 0b111);
+        assert_eq!(register_value(&artifact, "REG_TRIGGER_ENABLED"), 0b001);
+        assert_eq!(register_value(&artifact, "REG_TRIGGER_LEVEL"), 0);
+        assert_eq!(register_value(&artifact, "REG_TRIGGER_HIGH_OR_FALLING"), 0);
+
+        // Stream mode is rejected for Kingst hardware triggers
+        t.mode = TargetMode::Stream;
+        let stream_res = compile_checked(kingst.as_ref(), &t, &edge(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(stream_res.status, CompilationStatus::Unsupported);
+        assert!(stream_res.artifact.is_none());
     }
     #[test]
     fn edge_entails_its_primary_guards_and_driver_mapping_uses_exact_masks() {

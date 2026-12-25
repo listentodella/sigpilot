@@ -835,6 +835,11 @@ function channelCountOptionsForCapabilities(
 ) {
   const maxChannels = maxChannelsForCapabilities(capabilities, mode);
   const options = FALLBACK_CHANNEL_COUNTS.filter((count) => count <= maxChannels);
+  for (const channelMode of hardwareModesForCaptureMode(capabilities, mode)) {
+    if (channelMode.channels >= 1 && channelMode.channels <= maxChannels) {
+      options.push(channelMode.channels);
+    }
+  }
   if (current != null && current >= 1 && current <= maxChannels) options.push(current);
   if (maxChannels > 0 && !options.includes(maxChannels)) options.push(maxChannels);
   return uniqueSortedNumbers(options);
@@ -11331,7 +11336,7 @@ function DeviceSettingsPanel({
         />
       </section>}
 
-      {!isWebUsbRuntime() && <section className="deviceSettingsBlock compact">
+      {!isWebUsbRuntime() && !selectedDevice.includes("usb-kingst:") && <section className="deviceSettingsBlock compact">
         <div className="deviceSettingsBlockTitle">
           <span>{deviceT("hardwareIo")}</span>
           <small>SigPilot</small>
@@ -11385,7 +11390,7 @@ function DeviceSettingsPanel({
       {!isWebUsbRuntime() && <section className="deviceSettingsBlock compact">
         <div className="deviceSettingsBlockTitle">
           <span>{deviceT("pwm0Output")}</span>
-          <small>{deviceT("pwm0Clock")}</small>
+          <small>{deviceT(selectedDevice.includes("usb-kingst:") ? "pwm0Clock200" : "pwm0Clock")}</small>
         </div>
         <label className="toggle-field panel-toggle">
           <input
@@ -11403,7 +11408,7 @@ function DeviceSettingsPanel({
             <input
               disabled={Boolean(disabledReason)}
               title={disabledReason}
-              max={1_000_000}
+              max={selectedDevice.includes("usb-kingst:") ? 20_000_000 : 1_000_000}
               min={1}
               onChange={(event) => updateDeviceSettings({ pwmFrequencyHz: Number(event.target.value) })}
               step={1}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deviceCapabilities } from "../src/lib/api.ts";
+import { configurePwm, deviceCapabilities } from "../src/lib/api.ts";
 import type { HardwareCaptureCapabilities } from "../src/lib/api.ts";
 import { maxDigitalChannelsForCapabilities } from "../src/lib/deviceCapabilities.ts";
 import { analogChannelsForCapabilities, analogSampleRateOptionsForCapabilities } from "../src/lib/analogChannels.ts";
@@ -45,4 +45,33 @@ test("browser Demo explicitly advertises analog capabilities, other IDs do not",
   const hardware = await deviceCapabilities("usb:test");
   assert.equal(hardware.max_analog_channels, 0);
   assert.deepEqual(hardware.analog_sample_rates, []);
+});
+
+test("configurePwm applies Kingst 200 MHz / 20 MHz limits vs PXLogic 125 MHz / 1 MHz limits", async () => {
+  const kingst = await configurePwm("usb-kingst:77a1:01a2:1:2", {
+    enabled: true,
+    frequency_hz: 10_000_000,
+    duty_percent: 50,
+  });
+  assert.equal(kingst.period_ticks, 20);
+  assert.equal(kingst.high_ticks, 10);
+  assert.equal(kingst.effective_frequency_hz, 10_000_000);
+
+  await assert.rejects(
+    configurePwm("usb-kingst:77a1:01a2:1:2", {
+      enabled: true,
+      frequency_hz: 25_000_000,
+      duty_percent: 50,
+    }),
+    /20000000 Hz/,
+  );
+
+  await assert.rejects(
+    configurePwm("usb:1a86:5237:1:2", {
+      enabled: true,
+      frequency_hz: 2_000_000,
+      duty_percent: 50,
+    }),
+    /1000000 Hz/,
+  );
 });

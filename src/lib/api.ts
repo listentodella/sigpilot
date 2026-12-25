@@ -1424,8 +1424,11 @@ export function prepareDevice(deviceId: string): Promise<void> {
 }
 
 export function configurePwm(deviceId: string, settings: PwmSettings): Promise<PwmConfiguration> {
-  if (!Number.isFinite(settings.frequency_hz) || settings.frequency_hz < 1 || settings.frequency_hz > 1_000_000) {
-    return Promise.reject(new Error("PWM0 frequency must be between 1 and 1000000 Hz"));
+  const isKingst = deviceId.includes("usb-kingst:");
+  const maxFreqHz = isKingst ? 20_000_000 : 1_000_000;
+  const clockHz = isKingst ? 200_000_000 : 125_000_000;
+  if (!Number.isFinite(settings.frequency_hz) || settings.frequency_hz < 1 || settings.frequency_hz > maxFreqHz) {
+    return Promise.reject(new Error(`PWM0 frequency must be between 1 and ${maxFreqHz} Hz`));
   }
   if (!Number.isFinite(settings.duty_percent) || settings.duty_percent < 0 || settings.duty_percent > 100) {
     return Promise.reject(new Error("PWM0 duty must be between 0 and 100%"));
@@ -1433,13 +1436,13 @@ export function configurePwm(deviceId: string, settings: PwmSettings): Promise<P
   const remote = remoteRuntimeForDevice(deviceId);
   if (remote) return remote.configurePwm(deviceId, settings);
   if (!isTauriRuntime()) {
-    const periodTicks = Math.floor(125_000_000 / settings.frequency_hz);
+    const periodTicks = Math.floor(clockHz / settings.frequency_hz);
     const highTicks = Math.floor((periodTicks * settings.duty_percent) / 100);
     return Promise.resolve({
       enabled: settings.enabled,
       requested_frequency_hz: settings.frequency_hz,
       requested_duty_percent: settings.duty_percent,
-      effective_frequency_hz: 125_000_000 / periodTicks,
+      effective_frequency_hz: clockHz / periodTicks,
       effective_duty_percent: (highTicks * 100) / periodTicks,
       period_ticks: periodTicks,
       high_ticks: highTicks,

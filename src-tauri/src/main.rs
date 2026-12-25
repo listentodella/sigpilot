@@ -392,14 +392,6 @@ async fn configure_pwm(
             .map_err(to_string);
     }
 
-    // The Kingst LA series has PWM outputs, but this driver does not implement
-    // them. Falling through to the PXLogic path below would resolve a PXLogic
-    // profile for a Kingst device and fail with "unsupported PXLogic device",
-    // which points at the wrong thing entirely.
-    if sigpilot_core::kingst_la2016::owns(&device_id) {
-        tracing::warn!(target: "sigpilot::device", device_id, "PWM requested for a Kingst device, which does not implement it");
-        return Err("PWM output is not implemented for Kingst LA series devices".to_string());
-    }
     if sigpilot_core::saleae_logic_pro::owns(&device_id) {
         tracing::warn!(target: "sigpilot::device", device_id, "PWM requested for a Saleae Logic Pro device, which has no PWM output");
         return Err("PWM output is not supported on Saleae Logic Pro devices".to_string());
@@ -409,6 +401,18 @@ async fn configure_pwm(
 
     #[cfg(feature = "rusb-transport")]
     {
+        if sigpilot_core::kingst_la2016::owns(&device_id) {
+            return tauri::async_runtime::spawn_blocking(move || {
+                let diagnostics_app = app.clone();
+                let mut diagnostics = |event: DiagnosticEvent| {
+                    let _ = diagnostics_app.emit("usb_diagnostic", &event);
+                };
+                sigpilot_core::kingst_la2016::configure_pwm(&device_id, &settings, &mut diagnostics)
+                    .map_err(to_string)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         let app_state = state.inner().clone();
         return tauri::async_runtime::spawn_blocking(move || {
             let real = RusbBackend::default();
@@ -875,9 +879,10 @@ async fn start_capture(
         } else { None };
         let buffer_limit = Arc::new(AtomicBool::new(false));
         let progress_buffer_limit = buffer_limit.clone();
-        // Kingst (and Saleae in Stream mode) report bytes_expected == bytes_read
+        // Stream mode on Kingst and Saleae reports bytes_expected == bytes_read
         // for every live update; only the memory budget identifies a capacity stop.
-        let progress_has_sample_limit = !sigpilot_core::kingst_la2016::owns(&settings.device_id)
+        let progress_has_sample_limit = !(sigpilot_core::kingst_la2016::owns(&settings.device_id)
+            && matches!(settings.mode, sigpilot_core::CaptureMode::Stream))
             && !(sigpilot_core::saleae_logic_pro::owns(&settings.device_id)
                 && matches!(settings.mode, sigpilot_core::CaptureMode::Stream));
         let publisher = UiPublisher::new(app.clone());
@@ -1089,19 +1094,16 @@ async fn start_capture(
             )
         } else if sigpilot_core::kingst_la2016::owns(&settings.device_id) {
             // Stream mode feeds the common sample callback; Buffer mode
-            // downloads after acquisition and cannot use software triggering.
+            // acquires into on-device SDRAM with optional FPGA hardware trigger.
             #[cfg(feature = "rusb-transport")]
             {
-                // `started` opens the graph session and `samples` feeds it, so
-                // the waveform grows while the capture runs instead of landing
-                // in one piece at the end. `capture` calls `started` itself,
-                // before any data exists.
-                sigpilot_core::kingst_la2016::capture(
+                sigpilot_core::kingst_la2016::capture_with_trigger(
                     &settings.device_id,
                     &settings,
                     &cancel,
                     &mut started,
                     &mut samples,
+                    &mut triggered,
                     &mut diagnostics,
                     &mut progress,
                 )

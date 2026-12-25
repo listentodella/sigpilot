@@ -1,15 +1,17 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use sigpilot_core::{
-    kingst_la2016, saleae_logic_pro, CaptureData, CaptureMode, CaptureSettings, DeviceInfo,
-    DeviceKind, DeviceRegistry, DiagnosticEvent, FakeBackend, HardwareCaptureCapabilities,
+    build_pxview_pwm0_register_script, capture_profile_from_settings, kingst_la2016,
+    saleae_logic_pro, CaptureData, CaptureMode, CaptureProgress, CaptureSettings,
+    CaptureTriggerKind, CaptureTriggerMetadata, DeviceInfo, DeviceKind, DeviceRegistry,
+    DiagnosticEvent, FakeBackend, HardwareCaptureCapabilities, PwmConfiguration, PwmSettings,
     RusbBackend, SparseCaptureData,
 };
 use sigpilot_file::{
@@ -20,7 +22,7 @@ use sigpilot_file::{
 use crate::{
     convert_ops::OutputFormat,
     measure_ops::{summarize_channels, ChannelHealthSummary},
-    parse::format_hz,
+    parse::{format_hz, parse_channel},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +32,102 @@ pub struct DeviceEntry {
     pub device: DeviceInfo,
     pub capabilities: Option<HardwareCaptureCapabilities>,
     pub capabilities_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerOption {
+    pub channel: u8,
+    pub kind: CaptureTriggerKind,
+    pub high_mask: u32,
+    pub low_mask: u32,
+    pub position_percent: u8,
+}
+
+/// Parse a CLI hardware trigger specification such as:
+/// - `0:rising` / `D0:falling` / `2:high` / `3:low`
+/// - `0:rising,1:high,2:low` (one edge or primary level + optional level guards)
+pub fn parse_trigger_spec(raw: &str, position_percent: u8) -> Result<TriggerOption> {
+    if position_percent > 100 {
+        bail!("trigger position must be between 0 and 100%, got {position_percent}%");
+    }
+    let mut primary_edge: Option<(u8, CaptureTriggerKind)> = None;
+    let mut first_level: Option<(u8, CaptureTriggerKind)> = None;
+    let mut high_mask = 0u32;
+    let mut low_mask = 0u32;
+
+    for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (ch_str, cond_str) = token.split_once(':').ok_or_else(|| {
+            anyhow!(
+                "invalid trigger term '{token}'; expected <CH>:<rising|falling|high|low> (e.g. 0:rising or D0:falling,D1:high)"
+            )
+        })?;
+        let ch = parse_channel(ch_str)?;
+        if ch >= 32 {
+            bail!("trigger channel D{ch} exceeds 32-channel limit");
+        }
+        let bit = 1u32 << ch;
+        let kind = match cond_str.trim().to_ascii_lowercase().as_str() {
+            "r" | "rise" | "rising" => CaptureTriggerKind::Rising,
+            "f" | "fall" | "falling" => CaptureTriggerKind::Falling,
+            "1" | "h" | "high" | "one" => CaptureTriggerKind::High,
+            "0" | "l" | "low" | "zero" => CaptureTriggerKind::Low,
+            other => bail!("invalid trigger condition '{other}'; expected rising, falling, high, or low"),
+        };
+        match kind {
+            CaptureTriggerKind::Rising | CaptureTriggerKind::Falling => {
+                if primary_edge.is_some() {
+                    bail!("hardware triggers support at most one edge condition");
+                }
+                if (high_mask | low_mask) & bit != 0 {
+                    bail!("channel D{ch} cannot combine edge and level trigger conditions");
+                }
+                primary_edge = Some((ch, kind));
+            }
+            CaptureTriggerKind::High => {
+                if primary_edge.is_some_and(|(edge_ch, _)| edge_ch == ch) {
+                    bail!("channel D{ch} cannot combine edge and level trigger conditions");
+                }
+                if low_mask & bit != 0 {
+                    bail!("channel D{ch} cannot be required both high and low");
+                }
+                high_mask |= bit;
+                if first_level.is_none() {
+                    first_level = Some((ch, kind));
+                }
+            }
+            CaptureTriggerKind::Low => {
+                if primary_edge.is_some_and(|(edge_ch, _)| edge_ch == ch) {
+                    bail!("channel D{ch} cannot combine edge and level trigger conditions");
+                }
+                if high_mask & bit != 0 {
+                    bail!("channel D{ch} cannot be required both high and low");
+                }
+                low_mask |= bit;
+                if first_level.is_none() {
+                    first_level = Some((ch, kind));
+                }
+            }
+        }
+    }
+
+    let (channel, kind) = primary_edge
+        .or(first_level)
+        .ok_or_else(|| anyhow!("empty trigger specification; expected e.g. 0:rising"))?;
+    // Remove primary level channel from guard masks so high_mask/low_mask carry only secondary guards
+    let primary_bit = 1u32 << channel;
+    if matches!(kind, CaptureTriggerKind::High) {
+        high_mask &= !primary_bit;
+    } else if matches!(kind, CaptureTriggerKind::Low) {
+        low_mask &= !primary_bit;
+    }
+
+    Ok(TriggerOption {
+        channel,
+        kind,
+        high_mask,
+        low_mask,
+        position_percent,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -42,11 +140,32 @@ pub struct CaptureOptions {
     pub mode: RequestedMode,
     pub threshold_volts: Option<f64>,
     pub buffer_size_mb: u64,
+    pub trigger: Option<TriggerOption>,
     pub labels: BTreeMap<u8, String>,
     pub name: Option<String>,
     pub notes: Option<String>,
     pub out_path: PathBuf,
     pub verbose: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PwmOptions {
+    pub device: Option<String>,
+    pub allow_demo: bool,
+    pub channel: u8,
+    pub enabled: bool,
+    pub frequency_hz: f64,
+    pub duty_percent: f64,
+    pub verbose: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PwmResultSummary {
+    pub device_id: String,
+    pub driver_id: String,
+    pub label: String,
+    pub channel: u8,
+    pub configuration: PwmConfiguration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +197,8 @@ pub struct CaptureSummary {
     pub sample_count: u64,
     pub enabled_channels: Vec<u8>,
     pub threshold_volts: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<CaptureTriggerMetadata>,
     pub elapsed_ms: u64,
     pub out_path: PathBuf,
     pub out_bytes: u64,
@@ -319,6 +440,34 @@ pub fn build_capture_settings(
     settings.threshold_volts = threshold_volts;
     settings.mode = mode;
 
+    if let Some(trig) = &opts.trigger {
+        if entry.device.kind == DeviceKind::Fake || saleae_logic_pro::owns(&entry.device.id) {
+            bail!(
+                "hardware triggering is supported on PXLogic and Kingst devices, not {}",
+                entry.device.label
+            );
+        }
+        settings.trigger_enabled = true;
+        settings.trigger_channel = trig.channel;
+        settings.trigger_kind = trig.kind;
+        settings.trigger_high_mask = trig.high_mask;
+        settings.trigger_low_mask = trig.low_mask;
+        settings.trigger_position_percent = trig.position_percent;
+
+        if kingst_la2016::owns(&entry.device.id) {
+            let has_sdram = caps.channel_modes.iter().any(|m| !m.stream);
+            kingst_la2016::build_trigger_config(
+                &settings.enabled_channels,
+                caps.max_channels,
+                u8::from(has_sdram),
+                &settings,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        } else {
+            capture_profile_from_settings(&settings, channel_count).map_err(|e| anyhow!("{e}"))?;
+        }
+    }
+
     Ok((settings, warnings))
 }
 
@@ -437,10 +586,91 @@ fn negotiate_threshold(
     }
 }
 
+pub fn execute_pwm(registry: &DeviceRegistry, opts: &PwmOptions) -> Result<PwmResultSummary> {
+    let entry = resolve_device(registry, opts.device.as_deref(), opts.allow_demo)?;
+    let settings = PwmSettings {
+        enabled: opts.enabled,
+        frequency_hz: opts.frequency_hz,
+        duty_percent: opts.duty_percent,
+    };
+    let verbose = opts.verbose;
+    let mut on_diag = |ev: DiagnosticEvent| {
+        if verbose {
+            eprintln!("[{}: {:?}] {}", ev.phase, ev.level, ev.message);
+        }
+    };
+
+    let configuration = if entry.device.kind == DeviceKind::Fake {
+        if opts.channel != 0 {
+            bail!("Demo device only supports PWM channel 0");
+        }
+        build_pxview_pwm0_register_script(&settings)?.0
+    } else if saleae_logic_pro::owns(&entry.device.id) {
+        bail!("PWM output is not supported on Saleae Logic Pro devices");
+    } else if kingst_la2016::owns(&entry.device.id) {
+        kingst_la2016::configure_pwm_channel(&entry.device.id, opts.channel, &settings, &mut on_diag)?
+    } else {
+        if opts.channel != 0 {
+            bail!("PXLogic devices only support PWM channel 0 (PWM0)");
+        }
+        let backend = RusbBackend::default();
+        let bitstreams = RusbBackend::load_bitstreams()?;
+        backend.prepare_device_with_trace(&entry.device.id, bitstreams.as_ref(), &mut on_diag)?;
+        backend.configure_pwm0_with_trace(&entry.device.id, &settings, &mut on_diag)?
+    };
+
+    Ok(PwmResultSummary {
+        device_id: entry.device.id,
+        driver_id: entry.driver_id,
+        label: entry.device.label,
+        channel: opts.channel,
+        configuration,
+    })
+}
+
+static CLI_CAPTURE_CANCEL: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+struct SigintCancelGuard {
+    prev: libc::sighandler_t,
+}
+
+#[cfg(unix)]
+extern "C" fn handle_capture_sigint(_sig: libc::c_int) {
+    CLI_CAPTURE_CANCEL.store(true, Ordering::Release);
+}
+
+#[cfg(unix)]
+impl SigintCancelGuard {
+    fn install() -> Self {
+        CLI_CAPTURE_CANCEL.store(false, Ordering::Release);
+        let prev = unsafe {
+            libc::signal(
+                libc::SIGINT,
+                handle_capture_sigint as *const () as libc::sighandler_t,
+            )
+        };
+        Self { prev }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SigintCancelGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::signal(libc::SIGINT, self.prev);
+        }
+    }
+}
+
 pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Result<CaptureSummary> {
     let entry = resolve_device(registry, opts.device.as_deref(), opts.allow_demo)?;
     let (settings, mut warnings) = build_capture_settings(&entry, opts)?;
-    let cancel = AtomicBool::new(false);
+    #[cfg(unix)]
+    let _sigint_guard = SigintCancelGuard::install();
+    #[cfg(not(unix))]
+    CLI_CAPTURE_CANCEL.store(false, Ordering::Release);
+    let cancel = &CLI_CAPTURE_CANCEL;
     let verbose = opts.verbose;
 
     let mut on_diag = |ev: DiagnosticEvent| {
@@ -448,6 +678,19 @@ pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Resu
             eprintln!("[{}: {:?}] {}", ev.phase, ev.level, ev.message);
         }
     };
+
+    // In CLI Stream mode, hardware backends run open-ended until `cancel` is set.
+    // Enforce `duration_ms` and `buffer_size_mb` deterministically via the progress
+    // callback so `sigpilot capture --mode stream -t 200ms` stops cleanly on time.
+    let stream_target_samples = if matches!(settings.mode, CaptureMode::Stream) && settings.duration_ms > 0 {
+        settings
+            .sample_rate_hz
+            .saturating_mul(settings.duration_ms)
+            / 1_000
+    } else {
+        0
+    };
+    let stream_buffer_bytes = settings.buffer_size_mb.saturating_mul(1024 * 1024);
 
     let started_at = Instant::now();
     let mut capture: CaptureData = if entry.device.kind == DeviceKind::Fake {
@@ -465,7 +708,13 @@ pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Resu
     } else if saleae_logic_pro::owns(&entry.device.id) {
         let mut started = |_: &_| {};
         let mut samples = |_: &[u8]| {};
-        let mut progress = |_| {};
+        let mut progress = |p: CaptureProgress| {
+            if (stream_target_samples > 0 && p.samples_read >= stream_target_samples)
+                || (stream_buffer_bytes > 0 && p.sample_memory_bytes >= stream_buffer_bytes)
+            {
+                cancel.store(true, Ordering::Release);
+            }
+        };
         saleae_logic_pro::capture(
             &entry.device.id,
             &settings,
@@ -478,13 +727,21 @@ pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Resu
     } else if kingst_la2016::owns(&entry.device.id) {
         let mut started = |_: &_| {};
         let mut samples = |_: &[u8]| {};
-        let mut progress = |_| {};
-        kingst_la2016::capture(
+        let mut triggered = |_: &CaptureTriggerMetadata| {};
+        let mut progress = |p: CaptureProgress| {
+            if (stream_target_samples > 0 && p.samples_read >= stream_target_samples)
+                || (stream_buffer_bytes > 0 && p.sample_memory_bytes >= stream_buffer_bytes)
+            {
+                cancel.store(true, Ordering::Release);
+            }
+        };
+        kingst_la2016::capture_with_trigger(
             &entry.device.id,
             &settings,
             &cancel,
             &mut started,
             &mut samples,
+            &mut triggered,
             &mut on_diag,
             &mut progress,
         )?
@@ -493,7 +750,13 @@ pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Resu
         let backend = RusbBackend::default();
         let bitstreams = RusbBackend::load_bitstreams()?;
         backend.prepare_device_with_trace(&entry.device.id, bitstreams.as_ref(), &mut on_diag)?;
-        let mut progress = |_| {};
+        let mut progress = |p: CaptureProgress| {
+            if (stream_target_samples > 0 && p.samples_read >= stream_target_samples)
+                || (stream_buffer_bytes > 0 && p.sample_memory_bytes >= stream_buffer_bytes)
+            {
+                cancel.store(true, Ordering::Release);
+            }
+        };
         let mut started = |_: &_| {};
         let mut samples = |_: &[u8]| {};
         let mut cross_lanes = |_: &[u8], _: &[u8]| {};
@@ -510,6 +773,16 @@ pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Resu
         )?
     };
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
+
+    // Trim CLI stream captures to the exact requested sample count.
+    if stream_target_samples > 0 && capture.metadata.sample_count > stream_target_samples {
+        let unit = usize::from(capture.metadata.unitsize.max(1));
+        let keep_bytes = (stream_target_samples as usize).saturating_mul(unit);
+        if capture.samples.len() > keep_bytes {
+            capture.samples.truncate(keep_bytes);
+            capture.metadata.sample_count = stream_target_samples;
+        }
+    }
 
     // Apply user channel labels onto capture metadata.
     let needed_labels = usize::from(capture.metadata.channel_count);
@@ -568,6 +841,7 @@ pub fn execute_capture(registry: &DeviceRegistry, opts: &CaptureOptions) -> Resu
         sample_count: sparse.metadata.sample_count,
         enabled_channels: sparse.metadata.enabled_channels,
         threshold_volts: settings.threshold_volts,
+        trigger: sparse.metadata.trigger,
         elapsed_ms,
         out_path: opts.out_path.clone(),
         out_bytes,
@@ -664,12 +938,95 @@ mod tests {
             mode: RequestedMode::Auto,
             threshold_volts: Some(3.3),
             buffer_size_mb: 64,
+            trigger: None,
             labels: BTreeMap::new(),
             name: None,
             notes: None,
             out_path: PathBuf::from("/tmp/test.sigcap"),
             verbose: false,
         }
+    }
+
+    #[test]
+    fn parses_compound_hardware_trigger_specs() {
+        let parsed = parse_trigger_spec("D0:rising,1:high,D2:low", 25).unwrap();
+        assert_eq!(parsed.channel, 0);
+        assert_eq!(parsed.kind, CaptureTriggerKind::Rising);
+        assert_eq!(parsed.high_mask, 1 << 1);
+        assert_eq!(parsed.low_mask, 1 << 2);
+        assert_eq!(parsed.position_percent, 25);
+
+        let level_only = parse_trigger_spec("2:low,3:high", 50).unwrap();
+        assert_eq!(level_only.channel, 2);
+        assert_eq!(level_only.kind, CaptureTriggerKind::Low);
+        assert_eq!(level_only.high_mask, 1 << 3);
+        assert_eq!(level_only.low_mask, 0);
+
+        // Two edges rejected
+        assert!(parse_trigger_spec("0:rising,1:falling", 50).is_err());
+        // Edge + level on same channel rejected
+        assert!(parse_trigger_spec("0:rising,0:high", 50).is_err());
+        // High + low on same channel rejected
+        assert!(parse_trigger_spec("1:high,1:low", 50).is_err());
+    }
+
+    #[test]
+    fn kingst_la2016_cli_negotiates_buffer_trigger_stream_and_continuous_threshold() {
+        let caps = kingst_la2016::capabilities_for_model(
+            "usb-kingst:77a1:01a2:1:4",
+            kingst_la2016::la2016_model(),
+            None,
+        );
+        let entry = DeviceEntry {
+            driver_id: "kingst-la2016".to_string(),
+            vendor: Some("Qingdao Kingst".to_string()),
+            device: DeviceInfo {
+                id: "usb-kingst:77a1:01a2:1:4".to_string(),
+                kind: DeviceKind::Usb,
+                vid: kingst_la2016::KINGST_VID,
+                pid: kingst_la2016::KINGST_PID,
+                bus: Some(1),
+                address: Some(4),
+                label: "Kingst LA2016".to_string(),
+                ready: true,
+                manufacturer: Some("Qingdao Kingst".to_string()),
+                product: Some("LA2016".to_string()),
+                serial_number: None,
+                usb_speed: Some("high".to_string()),
+                logic_mode: None,
+                profile_model: Some("LA2016".to_string()),
+                probe_error: None,
+            },
+            capabilities: Some(caps),
+            capabilities_error: None,
+        };
+
+        let mut opts = base_opts();
+        opts.sample_rate_hz = Some(200_000_000);
+        opts.threshold_volts = Some(1.65);
+        opts.trigger = Some(parse_trigger_spec("0:rising,1:high", 20).unwrap());
+        let (settings, warnings) = build_capture_settings(&entry, &opts).unwrap();
+        assert_eq!(settings.mode, CaptureMode::Buffer);
+        assert_eq!(settings.sample_rate_hz, 200_000_000);
+        assert!((settings.threshold_volts - 1.65).abs() < 1e-6);
+        assert!(warnings.is_empty());
+        assert!(settings.trigger_enabled);
+        assert_eq!(settings.trigger_channel, 0);
+        assert_eq!(settings.trigger_kind, CaptureTriggerKind::Rising);
+        assert_eq!(settings.trigger_high_mask, 1 << 1);
+        assert_eq!(settings.trigger_position_percent, 20);
+
+        // Stream mode rejects hardware triggers on Kingst
+        let mut stream_trig = opts.clone();
+        stream_trig.mode = RequestedMode::Stream;
+        stream_trig.sample_rate_hz = Some(20_000_000);
+        assert!(build_capture_settings(&entry, &stream_trig).is_err());
+
+        // Stream mode without trigger succeeds within USB2 bandwidth bracket
+        stream_trig.trigger = None;
+        let (stream_settings, _) = build_capture_settings(&entry, &stream_trig).unwrap();
+        assert_eq!(stream_settings.mode, CaptureMode::Stream);
+        assert_eq!(stream_settings.sample_rate_hz, 20_000_000);
     }
 
     #[test]

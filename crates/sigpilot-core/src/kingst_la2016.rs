@@ -44,16 +44,16 @@
 //!
 //! # Status
 //!
-//! Enumeration, identification, firmware upload and FPGA bring-up are
-//! implemented. `TODO(capture-path)` applies as it does to every other driver:
-//! capture is not yet part of [`DeviceDriver`], so this driver does not
-//! implement the sample path (EP6 bulk IN, the vendor's packet format).
+//! Enumeration, identification, MCU firmware upload, FPGA bitstream bring-up,
+//! SDRAM buffer capture, continuous streaming capture, FPGA hardware triggering
+//! (Buffer mode with pre-trigger ratio), threshold DAC control, and user PWM
+//! output (PWM1/PWM2) are implemented.
 //!
 //! Protocol reference: libsigrok's `kingst-la2016` driver (GPL-3.0-or-later).
 //! This is an independent reimplementation against the same wire protocol.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use rusb::UsbContext;
@@ -64,8 +64,10 @@ use crate::{
     device::{DeviceDescriptor, DeviceDriver, DriverIsolation},
     error::{CoreError, Result},
     models::{
-        CaptureData, CaptureMetadata, CaptureProgress, CaptureSettings, DeviceInfo, DeviceKind,
-        DiagnosticEvent, DiagnosticLevel, HardwareCaptureCapabilities, HardwareChannelModeInfo,
+        CaptureData, CaptureMetadata, CaptureMode, CaptureProgress, CaptureSettings,
+        CaptureTriggerKind, CaptureTriggerMetadata, DeviceInfo, DeviceKind, DiagnosticEvent,
+        DiagnosticLevel, HardwareCaptureCapabilities, HardwareChannelModeInfo, PwmConfiguration,
+        PwmSettings,
     },
 };
 
@@ -133,53 +135,97 @@ const RENUM_TIMEOUT: Duration = Duration::from_secs(3);
 const RENUM_GONE_DELAY: Duration = Duration::from_millis(1800);
 const RENUM_POLL: Duration = Duration::from_millis(200);
 
-/// Threshold range the hardware supports.
-const THRESHOLD_VOLTS: &[f64] = &[1.2, 1.5, 1.8, 2.5, 3.3];
+/// Threshold presets the hardware supports (continuous DAC range 0.40V..4.00V).
+pub const THRESHOLD_VOLTS: &[f64] = &[0.6, 0.8, 0.9, 1.0, 1.2, 1.5, 1.8, 2.5, 3.3];
 /// Hardware sample depth, in samples, for the models we know.
 const MEMORY_SAMPLES: u64 = 128 * 1024 * 1024 * 8 / 16;
 
+/// Process-local shadow of `REG_PWM_EN` (bit 0 = PWM1, bit 1 = PWM2) so configuring
+/// one PWM channel preserves the enabled state of the other channel.
+static PWM_ENABLE_MASK: AtomicU8 = AtomicU8::new(0);
+/// Last programmed threshold voltage in millivolts (`i32::MIN` = unknown / needs settle).
+/// The LA2016's 100 kHz PWM threshold DAC feeds an analog RC low-pass filter that needs
+/// ~50 ms to settle after a voltage step before the very next short capture samples it.
+static LAST_THRESHOLD_MV: AtomicI32 = AtomicI32::new(i32::MIN);
+const THRESHOLD_SETTLE: Duration = Duration::from_millis(50);
+
 /// One supported board revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KingstModel {
     /// EEPROM magic byte.
-    magic: u8,
+    pub magic: u8,
     /// Secondary magic byte; `0` means "don't care".
-    magic2: u8,
+    pub magic2: u8,
     /// Marketing name, shown in the UI.
-    name: &'static str,
+    pub name: &'static str,
     /// FPGA bitstream file stem; the file is `kingst-<stem>-fpga.bitstream`.
-    fpga_stem: &'static str,
+    pub fpga_stem: &'static str,
     /// Maximum samplerate in Hz.
-    samplerate: u64,
+    pub samplerate: u64,
     /// Channel count.
-    channels: u8,
+    pub channels: u8,
     /// SDRAM capacity in Gbit.
-    memory_bits: u8,
+    pub memory_bits: u8,
+    /// Base clock in Hz used to derive the clock divider (`0` means `samplerate`).
+    pub baseclock: u64,
 }
+
+/// Provisional model profile used when reporting capabilities for a cold-plugged
+/// (unprogrammed FX2) Kingst analyzer before MCU firmware upload reveals EEPROM identity.
+const PROVISIONAL_COLDPLUG_MODEL: KingstModel = KingstModel {
+    magic: 0x02,
+    magic2: 0x00,
+    name: "LA2016",
+    fpga_stem: "la2016",
+    samplerate: 200_000_000,
+    channels: 16,
+    memory_bits: 1,
+    baseclock: 0,
+};
 
 /// Ported from libsigrok's `models[]`. Several entries can match one device;
 /// the first whose `magic2` matches (or is zero) wins.
 const MODELS: &[KingstModel] = &[
-    KingstModel { magic: 0x02, magic2: 0x01, name: "LA2016", fpga_stem: "la2016a1", samplerate: 200_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x02, magic2: 0x00, name: "LA2016", fpga_stem: "la2016", samplerate: 200_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x03, magic2: 0x01, name: "LA1016", fpga_stem: "la1016a1", samplerate: 100_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x03, magic2: 0x00, name: "LA1016", fpga_stem: "la1016", samplerate: 100_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x04, magic2: 0x00, name: "LA1010", fpga_stem: "la1010a0", samplerate: 100_000_000, channels: 16, memory_bits: 0 },
-    KingstModel { magic: 0x05, magic2: 0x00, name: "LA5016", fpga_stem: "la5016a1", samplerate: 500_000_000, channels: 16, memory_bits: 2 },
-    KingstModel { magic: 0x06, magic2: 0x00, name: "LA5032", fpga_stem: "la5032a0", samplerate: 500_000_000, channels: 32, memory_bits: 4 },
-    KingstModel { magic: 0x07, magic2: 0x00, name: "LA1010", fpga_stem: "la1010a1", samplerate: 100_000_000, channels: 16, memory_bits: 0 },
-    KingstModel { magic: 0x08, magic2: 0x00, name: "LA2016", fpga_stem: "la2016a1", samplerate: 200_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x09, magic2: 0x00, name: "LA1016", fpga_stem: "la1016a1", samplerate: 100_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x0a, magic2: 0x00, name: "LA1010", fpga_stem: "la1010a2", samplerate: 100_000_000, channels: 16, memory_bits: 0 },
-    KingstModel { magic: 0x0b, magic2: 0x10, name: "LA2016", fpga_stem: "la2016a2", samplerate: 200_000_000, channels: 16, memory_bits: 1 },
-    KingstModel { magic: 0x0c, magic2: 0x10, name: "LA5016", fpga_stem: "la5016a2", samplerate: 500_000_000, channels: 16, memory_bits: 2 },
-    KingstModel { magic: 0x0c, magic2: 0x00, name: "LA5016", fpga_stem: "la5016a2", samplerate: 500_000_000, channels: 16, memory_bits: 2 },
-    KingstModel { magic: 0x41, magic2: 0x00, name: "LA5016", fpga_stem: "la5016a1", samplerate: 500_000_000, channels: 16, memory_bits: 2 },
+    KingstModel { magic: 0x02, magic2: 0x01, name: "LA2016", fpga_stem: "la2016a1", samplerate: 200_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x02, magic2: 0x00, name: "LA2016", fpga_stem: "la2016", samplerate: 200_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x03, magic2: 0x01, name: "LA1016", fpga_stem: "la1016a1", samplerate: 100_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x03, magic2: 0x00, name: "LA1016", fpga_stem: "la1016", samplerate: 100_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x04, magic2: 0x00, name: "LA1010", fpga_stem: "la1010a0", samplerate: 100_000_000, channels: 16, memory_bits: 0, baseclock: 800_000_000 },
+    KingstModel { magic: 0x05, magic2: 0x00, name: "LA5016", fpga_stem: "la5016a1", samplerate: 500_000_000, channels: 16, memory_bits: 2, baseclock: 800_000_000 },
+    KingstModel { magic: 0x06, magic2: 0x00, name: "LA5032", fpga_stem: "la5032a0", samplerate: 500_000_000, channels: 32, memory_bits: 4, baseclock: 800_000_000 },
+    KingstModel { magic: 0x07, magic2: 0x00, name: "LA1010", fpga_stem: "la1010a1", samplerate: 100_000_000, channels: 16, memory_bits: 0, baseclock: 800_000_000 },
+    KingstModel { magic: 0x08, magic2: 0x00, name: "LA2016", fpga_stem: "la2016a1", samplerate: 200_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x09, magic2: 0x00, name: "LA1016", fpga_stem: "la1016a1", samplerate: 100_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x0a, magic2: 0x00, name: "LA1010", fpga_stem: "la1010a2", samplerate: 100_000_000, channels: 16, memory_bits: 0, baseclock: 800_000_000 },
+    KingstModel { magic: 0x0b, magic2: 0x10, name: "LA2016", fpga_stem: "la2016a2", samplerate: 200_000_000, channels: 16, memory_bits: 1, baseclock: 0 },
+    KingstModel { magic: 0x0c, magic2: 0x10, name: "LA5016", fpga_stem: "la5016a2", samplerate: 500_000_000, channels: 16, memory_bits: 2, baseclock: 800_000_000 },
+    KingstModel { magic: 0x0c, magic2: 0x00, name: "LA5016", fpga_stem: "la5016a2", samplerate: 500_000_000, channels: 16, memory_bits: 2, baseclock: 800_000_000 },
+    KingstModel { magic: 0x41, magic2: 0x00, name: "LA5016", fpga_stem: "la5016a1", samplerate: 500_000_000, channels: 16, memory_bits: 2, baseclock: 800_000_000 },
 ];
 
 impl KingstModel {
     fn bitstream_file(&self) -> String {
         format!("kingst-{}-fpga.bitstream", self.fpga_stem)
     }
+
+    pub fn baseclock_hz(&self) -> u64 {
+        if self.baseclock == 0 {
+            self.samplerate
+        } else {
+            self.baseclock
+        }
+    }
+
+    pub fn memory_bytes(&self) -> u64 {
+        u64::from(self.memory_bits)
+            .saturating_mul(1024 * 1024 * 1024)
+            / 8
+    }
+}
+
+/// Offline LA2016 model descriptor (used by offline trigger compilation).
+pub fn la2016_model() -> &'static KingstModel {
+    &PROVISIONAL_COLDPLUG_MODEL
 }
 
 /// What an EEPROM read told us about the attached board.
@@ -522,6 +568,10 @@ fn read_fpga_register(handle: &rusb::DeviceHandle<rusb::Context>, register: u16,
 /// The hardware cannot be asked for a version, so this is a plausibility check
 /// on two registers, biased to "no" when in doubt: another upload costs ~600 ms,
 /// which is cheaper than misreading a register as a working bitstream.
+///
+/// Unlike libsigrok's startup check, this allows user PWM channels (bits 0..=1
+/// of `REG_PWM_EN`) to remain enabled so capturing while PWM1/PWM2 runs does not
+/// trigger a redundant bitstream reload that wipes the active PWM output.
 fn fpga_is_ready(handle: &rusb::DeviceHandle<rusb::Context>) -> bool {
     let mut init = [0u8; 1];
     if ctrl_in(handle, CMD_FPGA_INIT, 0, &mut init).is_err() || init[0] != 0 {
@@ -544,7 +594,9 @@ fn fpga_is_ready(handle: &rusb::DeviceHandle<rusb::Context>) -> bool {
     if read_fpga_register(handle, REG_PWM_EN, &mut pwm).is_err() {
         return false;
     }
-    pwm[0] & 0x3 == 0
+    // Only bits 0 and 1 are valid user PWM channel enable flags; reject floating
+    // / unprogrammed garbage (e.g. 0xff) while permitting active PWM1/PWM2.
+    (pwm[0] & !0x03) == 0
 }
 
 /// Upload the FPGA bitstream over EP2.
@@ -612,14 +664,27 @@ const RUNMODE_RUN: u8 = 0x03;
 const RUNMODE_HALT: u8 = 0x00;
 /// `REG_RUN` bit set while the device is idle.
 const RUNSTATE_IDLE_BIT: u16 = 1 << 0;
+/// `REG_RUN` bit set once the hardware trigger has fired.
+const RUNSTATE_TRGD_BIT: u16 = 1 << 2;
+/// `REG_RUN` bit set during waiting-for-trigger / post-trigger sampling.
+const RUNSTATE_POST_BIT: u16 = 1 << 3;
 
 const REG_CAPT_MODE: u16 = 0x03;
 /// Live input levels.
 const REG_PIN_STATE: u16 = 0x04;
 const REG_BULK: u16 = 0x08;
-const REG_SAMPLING: u16 = 0x10;
-const REG_TRIGGER: u16 = 0x20;
+pub const REG_SAMPLING: u16 = 0x10;
+pub const REG_TRIGGER: u16 = 0x20;
 const REG_THRESHOLD: u16 = 0x68;
+/// User PWM1 configuration register (8 bytes: u32le period, u32le duty).
+pub const REG_PWM1: u16 = 0x70;
+/// User PWM2 configuration register (8 bytes: u32le period, u32le duty).
+pub const REG_PWM2: u16 = 0x78;
+
+/// Base clock for Kingst LA2016 / LA1016 user PWM generators (200 MHz).
+pub const PWM_CLOCK_HZ: f64 = 200_000_000.0;
+/// Maximum user PWM output frequency (20 MHz).
+pub const PWM_MAX_FREQUENCY_HZ: f64 = 20_000_000.0;
 
 /// Bulk IN endpoint carrying captured samples.
 const EP_CAPTURE_DATA: u8 = 0x86;
@@ -704,18 +769,186 @@ impl TransferLayout {
 /// The register is write-only in the configuration direction and read-only in
 /// the status direction, with completely different meanings — a vendor quirk
 /// the reference documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CaptureInfo {
     /// Number of compressed packets written, i.e. `packets_per_chunk` per
     /// transfer times the number of transfers.
     n_rep_packets: u32,
+    /// Number of compressed RLE packets captured before the trigger event.
+    n_rep_packets_before_trigger: u32,
     /// Write cursor in device memory.
     write_pos: u32,
 }
 
+/// Encoded `REG_TRIGGER` register image (4 × `u32le`, written with `wIndex = 16`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KingstTriggerConfig {
+    /// Bitmask of enabled logic channels (must be non-zero).
+    pub channels: u32,
+    /// Bitmask of channels participating in the trigger condition.
+    pub enabled: u32,
+    /// Bitmask of level-triggered channels (`1` = level, `0` = edge).
+    pub level: u32,
+    /// Polarity per triggering channel: `1` = High (for level) or Falling (for edge);
+    /// `0` = Low (for level) or Rising (for edge).
+    pub high_or_falling: u32,
+}
+
+impl KingstTriggerConfig {
+    pub fn trigger_involved(&self) -> bool {
+        self.enabled != 0
+    }
+
+    pub fn to_le_bytes(&self) -> [u8; 16] {
+        let mut buf = [0u8; 16];
+        buf[0..4].copy_from_slice(&self.channels.to_le_bytes());
+        buf[4..8].copy_from_slice(&self.enabled.to_le_bytes());
+        buf[8..12].copy_from_slice(&self.level.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.high_or_falling.to_le_bytes());
+        buf
+    }
+}
+
+/// Encoded `REG_SAMPLING` register image (16 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KingstSamplingConfig {
+    pub limit_samples: u64,
+    pub pre_trigger_samples: u64,
+    pub pre_trigger_memory: u64,
+    pub divider: u16,
+    pub effective_rate_hz: u64,
+}
+
+impl KingstSamplingConfig {
+    pub fn to_le_bytes(&self) -> [u8; 16] {
+        let mut buf = [0u8; 16];
+        buf[0..5].copy_from_slice(&self.limit_samples.to_le_bytes()[..5]); // u40le
+        buf[5..10].copy_from_slice(&self.pre_trigger_samples.to_le_bytes()[..5]); // u40le
+        buf[10..13].copy_from_slice(&(self.pre_trigger_memory >> 8).to_le_bytes()[..3]); // u24le
+        buf[13..15].copy_from_slice(&self.divider.to_le_bytes()); // u16le
+        buf[15] = 0; // unknown, always zero
+        buf
+    }
+}
+
+/// Validate and compute Kingst user PWM register values (`REG_PWM1` / `REG_PWM2`).
+pub fn build_pwm_config(settings: &PwmSettings) -> Result<(PwmConfiguration, [u8; 8])> {
+    if !settings.frequency_hz.is_finite()
+        || !(1.0..=PWM_MAX_FREQUENCY_HZ).contains(&settings.frequency_hz)
+    {
+        return Err(CoreError::Decode(format!(
+            "Kingst PWM frequency must be between 1 and {} Hz",
+            PWM_MAX_FREQUENCY_HZ as u64
+        )));
+    }
+    if !settings.duty_percent.is_finite() || !(0.0..=100.0).contains(&settings.duty_percent) {
+        return Err(CoreError::Decode(
+            "Kingst PWM duty must be between 0 and 100%".to_string(),
+        ));
+    }
+
+    let period = (PWM_CLOCK_HZ / settings.frequency_hz) as u32;
+    if period == 0 {
+        return Err(CoreError::Decode(
+            "Kingst PWM frequency produces a zero clock period".to_string(),
+        ));
+    }
+    let duty = ((f64::from(period) * settings.duty_percent / 100.0) + 0.5) as u32;
+    let duty = duty.min(period);
+
+    let config = PwmConfiguration {
+        enabled: settings.enabled,
+        requested_frequency_hz: settings.frequency_hz,
+        requested_duty_percent: settings.duty_percent,
+        effective_frequency_hz: PWM_CLOCK_HZ / f64::from(period),
+        effective_duty_percent: f64::from(duty) * 100.0 / f64::from(period),
+        period_ticks: period,
+        high_ticks: duty,
+    };
+    let mut payload = [0u8; 8];
+    payload[0..4].copy_from_slice(&period.to_le_bytes());
+    payload[4..8].copy_from_slice(&duty.to_le_bytes());
+    Ok((config, payload))
+}
+
+/// Configure Kingst user PWM1 (channel 0), matching desktop/remote `configure_pwm`.
+pub fn configure_pwm(
+    device_id: &str,
+    settings: &PwmSettings,
+    diagnostics: &mut dyn FnMut(DiagnosticEvent),
+) -> Result<PwmConfiguration> {
+    configure_pwm_channel(device_id, 0, settings, diagnostics)
+}
+
+/// Configure a specific Kingst user PWM output (`channel = 0` for PWM1, `1` for PWM2).
+pub fn configure_pwm_channel(
+    device_id: &str,
+    channel: u8,
+    settings: &PwmSettings,
+    diagnostics: &mut dyn FnMut(DiagnosticEvent),
+) -> Result<PwmConfiguration> {
+    let reg_base = match channel {
+        0 => REG_PWM1,
+        1 => REG_PWM2,
+        other => {
+            return Err(CoreError::Decode(format!(
+                "Kingst supports PWM channels 0 (PWM1) and 1 (PWM2), got {other}"
+            )));
+        }
+    };
+    let (config, payload) = build_pwm_config(settings)?;
+
+    let driver = KingstLa2016Driver::new();
+    driver.bring_up(device_id, diagnostics)?;
+    let resolved_id = driver.resolve_device_id(device_id)?;
+    let handle = driver.open_device(&resolved_id)?;
+
+    // Read current enable mask if available, falling back to our shadow state,
+    // so modifying PWM1 preserves PWM2 and vice versa.
+    let mut current_mask = PWM_ENABLE_MASK.load(Ordering::Acquire) & 0x03;
+    let mut hw_mask = [0u8; 1];
+    if read_fpga_register(&handle, REG_PWM_EN, &mut hw_mask).is_ok() && (hw_mask[0] & !0x03) == 0 {
+        current_mask = hw_mask[0] & 0x03;
+    }
+    let ch_bit = 1u8 << channel;
+
+    // Disable the target channel before updating its period/duty registers.
+    let disabled_mask = current_mask & !ch_bit;
+    ctrl_out(&handle, CMD_FPGA_SPI, REG_PWM_EN, &[disabled_mask])?;
+
+    let final_mask = if settings.enabled {
+        ctrl_out(&handle, CMD_FPGA_SPI, reg_base, &payload)?;
+        let enabled_mask = current_mask | ch_bit;
+        ctrl_out(&handle, CMD_FPGA_SPI, REG_PWM_EN, &[enabled_mask])?;
+        enabled_mask
+    } else {
+        disabled_mask
+    };
+    PWM_ENABLE_MASK.store(final_mask, Ordering::Release);
+
+    diagnostics(DiagnosticEvent {
+        phase: "kingst-pwm".to_string(),
+        level: DiagnosticLevel::Info,
+        message: if config.enabled {
+            format!(
+                "PWM{} enabled: {:.2} Hz, {:.2}% duty (period={}, high={})",
+                channel + 1,
+                config.effective_frequency_hz,
+                config.effective_duty_percent,
+                config.period_ticks,
+                config.high_ticks
+            )
+        } else {
+            format!("PWM{} disabled", channel + 1)
+        },
+    });
+    Ok(config)
+}
+
 /// Program the input threshold DAC.
 ///
-/// Two PWM channels feed a bias DAC; the duty values are the vendor's own
-/// piecewise-linear fit, transcribed from the reference implementation.
+/// Two internal 100 kHz PWM channels feed a bias DAC; the duty values are the
+/// vendor's own piecewise-linear fit, transcribed from the reference implementation.
 fn set_threshold_voltage(handle: &rusb::DeviceHandle<rusb::Context>, voltage: f64) -> Result<()> {
     let voltage = voltage.clamp(-4.0, 4.0);
 
@@ -732,51 +965,76 @@ fn set_threshold_voltage(handle: &rusb::DeviceHandle<rusb::Context>, voltage: f6
     let mut buf = [0u8; 4];
     buf[..2].copy_from_slice(&duty_r56.to_le_bytes());
     buf[2..].copy_from_slice(&duty_r79.to_le_bytes());
-    ctrl_out(handle, CMD_FPGA_SPI, REG_THRESHOLD, &buf)
+    ctrl_out(handle, CMD_FPGA_SPI, REG_THRESHOLD, &buf)?;
+
+    let mv = (voltage * 1000.0).round() as i32;
+    if LAST_THRESHOLD_MV.swap(mv, Ordering::AcqRel) != mv {
+        std::thread::sleep(THRESHOLD_SETTLE);
+    }
+    Ok(())
 }
 
-/// Write the 16-byte acquisition configuration to `REG_SAMPLING`.
-fn configure_sampling(
-    handle: &rusb::DeviceHandle<rusb::Context>,
+/// Build the 16-byte `REG_SAMPLING` configuration including pre-trigger budget.
+pub fn build_sampling_config(
     model: &KingstModel,
     sample_rate_hz: u64,
     sample_count: u64,
-) -> Result<u64> {
+    trigger_involved: bool,
+    trigger_position_percent: u8,
+) -> Result<KingstSamplingConfig> {
     if sample_rate_hz == 0 || sample_rate_hz > model.samplerate {
         return Err(CoreError::InvalidSamplerate(sample_rate_hz));
     }
+    if trigger_position_percent > 100 {
+        return Err(CoreError::Decode(format!(
+            "trigger position must be between 0 and 100%, got {trigger_position_percent}%"
+        )));
+    }
 
-    let baseclock = model.samplerate;
-    let divider = (baseclock / sample_rate_hz) as u16;
+    let baseclock = model.baseclock_hz();
+    let min_rate = baseclock / 65536;
+    if sample_rate_hz < min_rate {
+        return Err(CoreError::InvalidSamplerate(sample_rate_hz));
+    }
+    let divider_u64 = baseclock / sample_rate_hz;
+    let divider = u16::try_from(divider_u64).map_err(|_| CoreError::InvalidSamplerate(sample_rate_hz))?;
     if divider == 0 {
         return Err(CoreError::InvalidSamplerate(sample_rate_hz));
     }
     // The hardware divides the base clock, so the achieved rate is quantised.
-    let effective_rate = baseclock / u64::from(divider);
-    if effective_rate > model.samplerate {
-        return Err(CoreError::InvalidSamplerate(sample_rate_hz));
-    }
+    // On 500 MHz models (baseclock 800 MHz, divider 1), hardware caps at 500 MHz.
+    let effective_rate_hz = (baseclock / u64::from(divider)).min(model.samplerate);
 
     let limit_samples = match sample_count {
         0 => MAX_SAMPLES,
         count => count.min(MAX_SAMPLES),
     };
 
-    // No trigger is configured, so there is no pre-trigger budget. The
-    // reference still writes a non-zero memory limit because the hardware
-    // shifts it right by 8 before storing it.
-    let pre_trigger_samples = 0u64;
-    let pre_trigger_memory = 0x100u64;
+    let (pre_trigger_samples, pre_trigger_memory) = if model.memory_bits == 0 || !trigger_involved {
+        (0u64, 0x100u64)
+    } else {
+        let ratio = u64::from(trigger_position_percent);
+        let samples = limit_samples.saturating_mul(ratio) / 100;
+        let memory = (model.memory_bytes().saturating_mul(ratio) / 100).max(0x100);
+        (samples, memory)
+    };
 
-    let mut buf = Vec::with_capacity(16);
-    buf.extend_from_slice(&limit_samples.to_le_bytes()[..5]); // u40le
-    buf.extend_from_slice(&pre_trigger_samples.to_le_bytes()[..5]); // u40le
-    buf.extend_from_slice(&(pre_trigger_memory >> 8).to_le_bytes()[..3]); // u24le
-    buf.extend_from_slice(&divider.to_le_bytes()); // u16le
-    buf.push(0); // unknown, always zero
-    ctrl_out(handle, CMD_FPGA_SPI, REG_SAMPLING, &buf)?;
+    Ok(KingstSamplingConfig {
+        limit_samples,
+        pre_trigger_samples,
+        pre_trigger_memory,
+        divider,
+        effective_rate_hz,
+    })
+}
 
-    Ok(effective_rate)
+/// Write the 16-byte acquisition configuration to `REG_SAMPLING`.
+fn configure_sampling(
+    handle: &rusb::DeviceHandle<rusb::Context>,
+    config: &KingstSamplingConfig,
+) -> Result<()> {
+    let buf = config.to_le_bytes();
+    ctrl_out(handle, CMD_FPGA_SPI, REG_SAMPLING, &buf)
 }
 
 /// Mask of the channels a capture will record.
@@ -791,25 +1049,143 @@ fn enabled_channel_mask(enabled: &[u8]) -> u32 {
         .fold(0u32, |mask, channel| mask | (1u32 << channel))
 }
 
+/// Validate and encode `CaptureSettings` into Kingst's 4-word `REG_TRIGGER` payload.
+///
+/// Supports one edge-triggered channel (`Rising` / `Falling`) OR one primary level
+/// channel (`High` / `Low`) combined with arbitrary additional level guard channels
+/// (`trigger_high_mask` / `trigger_low_mask`) in SDRAM Buffer mode.
+pub fn build_trigger_config(
+    enabled_channels: &[u8],
+    max_channels: u8,
+    memory_bits: u8,
+    settings: &CaptureSettings,
+) -> Result<KingstTriggerConfig> {
+    if enabled_channels.is_empty() {
+        return Err(CoreError::InvalidChannelCount(0));
+    }
+    if enabled_channels.iter().any(|&ch| ch >= max_channels) {
+        return Err(CoreError::InvalidChannelCount(max_channels));
+    }
+    let channels = enabled_channel_mask(enabled_channels);
+    if !settings.trigger_enabled {
+        return Ok(KingstTriggerConfig {
+            channels,
+            enabled: 0,
+            level: 0,
+            high_or_falling: 0,
+        });
+    }
+
+    if memory_bits == 0 {
+        return Err(CoreError::Decode(
+            "this Kingst model has no SDRAM and does not support hardware triggering".to_string(),
+        ));
+    }
+    if !matches!(settings.mode, CaptureMode::Buffer) {
+        return Err(CoreError::Decode(
+            "Kingst hardware triggering requires Buffer mode (on-device SDRAM)".to_string(),
+        ));
+    }
+    if settings.trigger_position_percent > 100 {
+        return Err(CoreError::Decode(format!(
+            "trigger position must be between 0 and 100%, got {}%",
+            settings.trigger_position_percent
+        )));
+    }
+    if !enabled_channels.contains(&settings.trigger_channel) {
+        return Err(CoreError::Decode(format!(
+            "trigger channel D{} is not enabled",
+            settings.trigger_channel
+        )));
+    }
+    let trigger_bit = 1u32
+        .checked_shl(u32::from(settings.trigger_channel))
+        .ok_or_else(|| CoreError::Decode("trigger channel mask overflow".to_string()))?;
+
+    let mut high_mask = settings.trigger_high_mask;
+    let mut low_mask = settings.trigger_low_mask;
+    if (high_mask | low_mask) & !channels != 0 {
+        return Err(CoreError::Decode(
+            "trigger conditions include a disabled channel".to_string(),
+        ));
+    }
+    if high_mask & low_mask != 0 {
+        return Err(CoreError::Decode(
+            "trigger level conditions require the same channel high and low".to_string(),
+        ));
+    }
+
+    match settings.trigger_kind {
+        CaptureTriggerKind::High => {
+            if low_mask & trigger_bit != 0 {
+                return Err(CoreError::Decode(
+                    "trigger level conditions require the same channel high and low".to_string(),
+                ));
+            }
+            high_mask |= trigger_bit;
+        }
+        CaptureTriggerKind::Low => {
+            if high_mask & trigger_bit != 0 {
+                return Err(CoreError::Decode(
+                    "trigger level conditions require the same channel high and low".to_string(),
+                ));
+            }
+            low_mask |= trigger_bit;
+        }
+        CaptureTriggerKind::Rising | CaptureTriggerKind::Falling => {
+            if (high_mask | low_mask) & trigger_bit != 0 {
+                return Err(CoreError::Decode(format!(
+                    "trigger channel D{} cannot combine edge and level conditions",
+                    settings.trigger_channel
+                )));
+            }
+        }
+    }
+
+    let level_mask = high_mask | low_mask;
+    let mut enabled = level_mask;
+    let mut level = level_mask;
+    let mut high_or_falling = high_mask;
+
+    match settings.trigger_kind {
+        CaptureTriggerKind::Rising => {
+            enabled |= trigger_bit;
+            level &= !trigger_bit;
+            high_or_falling &= !trigger_bit;
+        }
+        CaptureTriggerKind::Falling => {
+            enabled |= trigger_bit;
+            level &= !trigger_bit;
+            high_or_falling |= trigger_bit;
+        }
+        CaptureTriggerKind::High | CaptureTriggerKind::Low => {}
+    }
+
+    Ok(KingstTriggerConfig {
+        channels,
+        enabled,
+        level,
+        high_or_falling,
+    })
+}
+
 /// Write the trigger configuration, which also carries the enabled channels.
 ///
-/// Four `u32le` values. The first is **not** a trigger field: it is the mask of
-/// enabled logic channels, and the device captures nothing at all when it is
-/// zero. The reference treats a zero mask as an argument error. The remaining
-/// three describe the trigger condition; all zero means "no trigger", which is
-/// what this driver asks for.
+/// Four `u32le` values. The first is the mask of enabled logic channels, and the
+/// device captures nothing at all when it is zero. The remaining three describe
+/// the hardware trigger condition (triggering channels, level-vs-edge mask, and
+/// high/falling polarity mask).
 ///
 /// The reference passes a literal `16` as the request index here and zero
 /// everywhere else.
 fn configure_trigger(
     handle: &rusb::DeviceHandle<rusb::Context>,
-    enabled_mask: u32,
+    config: &KingstTriggerConfig,
 ) -> Result<()> {
-    if enabled_mask == 0 {
+    if config.channels == 0 {
         return Err(CoreError::InvalidChannelCount(0));
     }
-    let mut buf = [0u8; 16];
-    buf[..4].copy_from_slice(&enabled_mask.to_le_bytes());
+    let buf = config.to_le_bytes();
     ctrl_out_indexed(handle, CMD_FPGA_SPI, REG_TRIGGER, 16, &buf)
 }
 
@@ -823,20 +1199,67 @@ fn run_state(handle: &rusb::DeviceHandle<rusb::Context>) -> Result<u16> {
     Ok(u16::from_le_bytes(buf))
 }
 
-fn wait_until_idle(handle: &rusb::DeviceHandle<rusb::Context>) -> Result<()> {
-    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+fn describe_run_state(state: u16) -> &'static str {
+    if state & RUNSTATE_IDLE_BIT != 0 {
+        "idle"
+    } else {
+        match state & (RUNSTATE_TRGD_BIT | RUNSTATE_POST_BIT) {
+            0 => "pre-trigger sampling",
+            x if x == RUNSTATE_POST_BIT => "sampling, waiting for trigger",
+            x if x == (RUNSTATE_TRGD_BIT | RUNSTATE_POST_BIT) => "trigger seen, post-trigger sampling",
+            _ => "running",
+        }
+    }
+}
+
+fn wait_until_idle(
+    handle: &rusb::DeviceHandle<rusb::Context>,
+    cancel: &AtomicBool,
+    trigger_involved: bool,
+    expected_duration: Duration,
+    diagnostics: &mut dyn FnMut(DiagnosticEvent),
+) -> Result<()> {
+    let finish_budget = expected_duration.saturating_add(CAPTURE_TIMEOUT);
+    let mut finish_deadline = (!trigger_involved).then(|| Instant::now() + finish_budget);
+    let mut previous_state: Option<u16> = None;
+
     // Give the device a moment to leave idle before polling for its return,
     // otherwise an immediate poll can observe the pre-start idle state.
     std::thread::sleep(CAPTURE_POLL);
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = set_run_mode(handle, RUNMODE_HALT);
+            return Err(CoreError::Cancelled);
+        }
+
         let state = run_state(handle)?;
+        if previous_state != Some(state) {
+            previous_state = Some(state);
+            diagnostics(DiagnosticEvent {
+                phase: "kingst-capture".to_string(),
+                level: DiagnosticLevel::Info,
+                message: format!("run state {state:#06x} ({})", describe_run_state(state)),
+            });
+        }
+
         if state & RUNSTATE_IDLE_BIT != 0 {
             return Ok(());
         }
-        if Instant::now() > deadline {
-            return Err(CoreError::Usb(format!(
-                "Kingst capture did not finish within {CAPTURE_TIMEOUT:?} (run state {state:#06x})"
-            )));
+
+        // When waiting on a hardware trigger, allow indefinite wait until the
+        // trigger fires or the user cancels (matching PXLogic behavior). Once
+        // the trigger fires, arm the finite post-trigger completion deadline.
+        if trigger_involved && finish_deadline.is_none() && (state & RUNSTATE_TRGD_BIT) != 0 {
+            finish_deadline = Some(Instant::now() + finish_budget);
+        }
+
+        if let Some(deadline) = finish_deadline {
+            if Instant::now() > deadline {
+                let _ = set_run_mode(handle, RUNMODE_HALT);
+                return Err(CoreError::Usb(format!(
+                    "Kingst capture did not finish within {finish_budget:?} (run state {state:#06x})"
+                )));
+            }
         }
         std::thread::sleep(CAPTURE_POLL);
     }
@@ -847,22 +1270,60 @@ fn read_capture_info(handle: &rusb::DeviceHandle<rusb::Context>) -> Result<Captu
     ctrl_in(handle, CMD_FPGA_SPI, REG_SAMPLING, &mut buf)?;
     Ok(CaptureInfo {
         n_rep_packets: u32::from_le_bytes(buf[0..4].try_into().unwrap()),
-        // Bytes 4..8 hold the trigger packet index. No trigger is configured,
-        // so there is nothing to report yet.
+        n_rep_packets_before_trigger: u32::from_le_bytes(buf[4..8].try_into().unwrap()),
         write_pos: u32::from_le_bytes(buf[8..12].try_into().unwrap()),
     })
 }
 
-/// Expand a raw download chunk into packed sample words.
-///
-/// Each packet is a pin-value word plus a repeat count: the value held for
-/// that many consecutive samples. Expanding it here is what turns the device's
-/// run-length stream into the packed layout the rest of SigPilot consumes, so
-/// downstream code cannot tell a Kingst capture from a PXLogic one.
-fn expand_chunk(
+/// Tracks the hardware trigger sample index across RLE download chunks.
+#[derive(Debug, Default)]
+struct TriggerPacketTracker {
+    active: bool,
+    packets_remaining: u32,
+    trigger_sample_index: Option<u64>,
+    total_samples: u64,
+}
+
+impl TriggerPacketTracker {
+    fn new(trigger_involved: bool, n_rep_packets_before_trigger: u32) -> Self {
+        if !trigger_involved {
+            return Self::default();
+        }
+        if n_rep_packets_before_trigger == 0 {
+            return Self {
+                active: true,
+                packets_remaining: 0,
+                trigger_sample_index: Some(0),
+                total_samples: 0,
+            };
+        }
+        Self {
+            active: true,
+            packets_remaining: n_rep_packets_before_trigger,
+            trigger_sample_index: None,
+            total_samples: 0,
+        }
+    }
+
+    #[inline]
+    fn on_packet(&mut self, repetitions: u64) {
+        self.total_samples += repetitions;
+        if self.active && self.trigger_sample_index.is_none() && self.packets_remaining > 0 {
+            self.packets_remaining -= 1;
+            if self.packets_remaining == 0 {
+                self.trigger_sample_index = Some(self.total_samples);
+            }
+        }
+    }
+}
+
+/// Expand a raw download chunk into packed sample words while optionally
+/// locating the exact hardware trigger sample index from packet count.
+fn expand_chunk_with_trigger(
     chunk: &[u8],
     layout: &TransferLayout,
     samples: &mut Vec<u8>,
+    tracker: &mut TriggerPacketTracker,
 ) -> Result<u64> {
     if chunk.len() % layout.transfer_size != 0 {
         return Err(CoreError::Decode(format!(
@@ -883,12 +1344,24 @@ fn expand_chunk(
             for _ in 0..repetitions {
                 samples.extend_from_slice(value);
             }
-            emitted += repetitions as u64;
+            let reps_u64 = repetitions as u64;
+            emitted += reps_u64;
+            tracker.on_packet(reps_u64);
         }
         // Trailing sequence bytes are deliberately not validated.
         let _ = layout.sequence_size;
     }
     Ok(emitted)
+}
+
+#[cfg(test)]
+fn expand_chunk(
+    chunk: &[u8],
+    layout: &TransferLayout,
+    samples: &mut Vec<u8>,
+) -> Result<u64> {
+    let mut tracker = TriggerPacketTracker::default();
+    expand_chunk_with_trigger(chunk, layout, samples, &mut tracker)
 }
 
 /// Whether a device id belongs to this driver.
@@ -911,7 +1384,6 @@ pub fn set_input_threshold(device_id: &str, volts: f64) -> Result<()> {
     // A previous `prepare` may have made the device re-enumerate, so the
     // caller's id can be stale; resolve it rather than trusting it.
     let handle = driver.open_device(&driver.resolve_device_id(device_id)?)?;
-    ctrl_out(&handle, CMD_FPGA_SPI, REG_PWM_EN, &[0u8])?;
     set_threshold_voltage(&handle, volts)
 }
 
@@ -947,27 +1419,25 @@ pub fn read_live_pin_state(device_id: &str) -> Result<u16> {
     Ok(u16::from_le_bytes(buf))
 }
 
-/// Capture samples and return them in SigPilot's packed format.
-///
-/// The device samples into its own SDRAM and is downloaded afterwards, so this
-/// blocks until the capture completes. Readiness is ensured first: [`bring_up`]
-/// is idempotent and returns quickly once the FPGA bitstream is running, so a
-/// caller that forgot to `prepare` still works.
-///
-/// `progress` is called after every bulk chunk.
 /// Acquire into the device's SDRAM, then download the window it wrote.
 ///
-/// The device stops on its own once the requested sample count is reached, so
-/// this blocks until the run state reports idle.
+/// The device stops on its own once the requested sample count is reached (and,
+/// when hardware triggering is armed, once the post-trigger window completes).
+/// Supports cooperative cancellation via `cancel` both while waiting for the
+/// trigger/completion and during the bulk download.
 fn capture_to_memory(
     handle: &rusb::DeviceHandle<rusb::Context>,
     layout: &TransferLayout,
+    sample_count: u64,
+    trigger_involved: bool,
+    expected_duration: Duration,
+    cancel: &AtomicBool,
     on_samples: &mut dyn FnMut(&[u8]),
     progress: &mut dyn FnMut(CaptureProgress),
     diagnostics: &mut dyn FnMut(DiagnosticEvent),
-) -> Result<(Vec<u8>, u64)> {
+) -> Result<(Vec<u8>, u64, Option<u64>)> {
     set_run_mode(handle, RUNMODE_RUN)?;
-    wait_until_idle(handle)?;
+    wait_until_idle(handle, cancel, trigger_involved, expected_duration, diagnostics)?;
 
     let info = read_capture_info(handle)?;
     let transfers = info.n_rep_packets as usize / layout.packets_per_chunk;
@@ -983,8 +1453,9 @@ fn capture_to_memory(
         phase: "kingst-capture".to_string(),
         level: DiagnosticLevel::Info,
         message: format!(
-            "capture info: {} packets, write_pos {:#010x}, reading {:#010x}..{:#010x} ({} bytes)",
+            "capture info: {} packets ({} before trigger), write_pos {:#010x}, reading {:#010x}..{:#010x} ({} bytes)",
             info.n_rep_packets,
+            info.n_rep_packets_before_trigger,
             info.write_pos,
             read_pos,
             read_pos.wrapping_add(bytes_to_read as u32),
@@ -992,7 +1463,8 @@ fn capture_to_memory(
         ),
     });
 
-    // Point the device's bulk engine at the window it just wrote.
+    // Reset the EP6 FIFO and point the bulk engine at the SDRAM window.
+    ctrl_out(handle, CMD_BULK_RESET, 0x00, &[])?;
     let mut bulk = [0u8; 8];
     bulk[..4].copy_from_slice(&read_pos.to_le_bytes());
     bulk[4..].copy_from_slice(&(bytes_to_read as u32).to_le_bytes());
@@ -1003,12 +1475,29 @@ fn capture_to_memory(
     let mut remaining = bytes_to_read;
     let mut buffer = vec![0u8; BULK_CHUNK.min(bytes_to_read)];
     let mut samples_read = 0u64;
+    let mut tracker = TriggerPacketTracker::new(trigger_involved, info.n_rep_packets_before_trigger);
     // Keep a copy of the leading raw bytes. Interpreting the packet format is
     // exactly the step that can hide a bug, so the raw payload has to be
     // inspectable before expansion.
     let mut raw_preview: Vec<u8> = Vec::new();
 
     while remaining > 0 {
+        if cancel.load(Ordering::Acquire) {
+            let _ = ctrl_out(handle, CMD_BULK_RESET, 0x00, &[]);
+            let _ = set_run_mode(handle, RUNMODE_HALT);
+            if samples_read == 0 {
+                return Err(CoreError::Cancelled);
+            }
+            diagnostics(DiagnosticEvent {
+                phase: "kingst-capture".to_string(),
+                level: DiagnosticLevel::Info,
+                message: format!(
+                    "download stopped early after {samples_read} samples ({} bytes remaining)",
+                    remaining
+                ),
+            });
+            break;
+        }
         let want = remaining.min(buffer.len());
         let got = handle
             .read_bulk(EP_CAPTURE_DATA, &mut buffer[..want], BULK_TIMEOUT)
@@ -1026,13 +1515,13 @@ fn capture_to_memory(
             let take = (64 - raw_preview.len()).min(got);
             raw_preview.extend_from_slice(&buffer[..take]);
         }
-        samples_read += expand_chunk(&buffer[..got], layout, &mut samples)?;
+        samples_read += expand_chunk_with_trigger(&buffer[..got], layout, &mut samples, &mut tracker)?;
         remaining -= got;
         progress(CaptureProgress {
             bytes_read: (bytes_to_read - remaining) as u64,
             bytes_expected: bytes_to_read as u64,
             samples_read,
-            sample_memory_bytes: bytes_to_read as u64,
+            sample_memory_bytes: samples.len() as u64,
         });
     }
 
@@ -1050,12 +1539,29 @@ fn capture_to_memory(
         ),
     });
 
+    // Capture-to-memory stops on a packet boundary, so the last packet's repeat
+    // count can push the total past the requested limit. Trim before handing off
+    // to `on_samples` so live graph updates match the returned `CaptureData`.
+    if sample_count > 0 {
+        let wanted = sample_count as usize * layout.unit_size;
+        if samples.len() > wanted {
+            tracing::debug!(
+                target: "sigpilot::capture",
+                received_samples = samples.len() / layout.unit_size.max(1),
+                kept_samples = sample_count,
+                "trimming capture-to-memory to the requested sample count"
+            );
+            samples.truncate(wanted);
+            samples_read = sample_count;
+        }
+    }
+
     // Capture-to-memory is atomic from the device's point of view, so the
     // samples only exist once the download is done. Hand them over in one go;
     // there is nothing incremental to report.
     on_samples(&samples);
 
-    Ok((samples, samples_read))
+    Ok((samples, samples_read, tracker.trigger_sample_index))
 }
 
 /// Stream samples straight to the host, bypassing the device's SDRAM.
@@ -1406,6 +1912,7 @@ fn capture_metadata(
     enabled_channels: &[u8],
     unitsize: u8,
     sample_count: u64,
+    trigger: Option<CaptureTriggerMetadata>,
 ) -> CaptureMetadata {
     CaptureMetadata {
         version: 1,
@@ -1424,29 +1931,59 @@ fn capture_metadata(
         labels: (0..channel_count)
             .map(|channel| format!("D{channel}"))
             .collect(),
-        trigger: None,
+        trigger,
     }
 }
 
 /// Capture samples and return them in SigPilot's packed format.
 ///
-/// Two acquisition modes, matching [`CaptureMode`]:
-///
-/// * [`CaptureMode::Buffer`] samples into the device's SDRAM and downloads
-///   afterwards, so the call blocks for the whole duration.
-/// * [`CaptureMode::Stream`] streams to the host without touching SDRAM. It runs
-///   until the sample limit implied by `duration_ms`, or until `cancel` is set;
-///   a `duration_ms` of zero means "until cancelled".
-///
-/// Readiness is ensured first: [`KingstLa2016Driver::bring_up`] is idempotent and
-/// returns quickly once the FPGA bitstream is running, so a caller that forgot
-/// to `prepare` still works.
+/// Convenience wrapper over [`capture_with_trigger`] for callers that do not
+/// observe live hardware trigger notifications.
 pub fn capture(
     device_id: &str,
     settings: &CaptureSettings,
     cancel: &AtomicBool,
     started: &mut dyn FnMut(&CaptureMetadata),
     on_samples: &mut dyn FnMut(&[u8]),
+    diagnostics: &mut dyn FnMut(DiagnosticEvent),
+    progress: &mut dyn FnMut(CaptureProgress),
+) -> Result<CaptureData> {
+    let mut ignored_trigger = |_: &CaptureTriggerMetadata| {};
+    capture_with_trigger(
+        device_id,
+        settings,
+        cancel,
+        started,
+        on_samples,
+        &mut ignored_trigger,
+        diagnostics,
+        progress,
+    )
+}
+
+/// Capture samples and return them in SigPilot's packed format, reporting
+/// hardware trigger hits via `on_trigger` and [`CaptureMetadata::trigger`].
+///
+/// Two acquisition modes, matching [`CaptureMode`]:
+///
+/// * [`CaptureMode::Buffer`] samples into the device's SDRAM (with optional
+///   FPGA hardware triggering and pre-trigger capture ratio) and downloads
+///   afterwards. Cancellable both while waiting for the trigger/completion
+///   and during bulk download.
+/// * [`CaptureMode::Stream`] streams continuously to the host without touching
+///   SDRAM until `cancel` is set.
+///
+/// Readiness is ensured first: [`KingstLa2016Driver::bring_up`] is idempotent and
+/// returns quickly once the FPGA bitstream is running, so a caller that forgot
+/// to `prepare` still works.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_with_trigger(
+    device_id: &str,
+    settings: &CaptureSettings,
+    cancel: &AtomicBool,
+    started: &mut dyn FnMut(&CaptureMetadata),
+    on_samples: &mut dyn FnMut(&[u8]),
+    on_trigger: &mut dyn FnMut(&CaptureTriggerMetadata),
     diagnostics: &mut dyn FnMut(DiagnosticEvent),
     progress: &mut dyn FnMut(CaptureProgress),
 ) -> Result<CaptureData> {
@@ -1459,6 +1996,7 @@ pub fn capture(
         sample_rate_hz = settings.sample_rate_hz,
         duration_ms = settings.duration_ms,
         requested_channels = settings.channel_count,
+        trigger_enabled = settings.trigger_enabled,
         "Kingst capture requested"
     );
     driver.bring_up(device_id, diagnostics)?;
@@ -1484,6 +2022,13 @@ pub fn capture(
         return Err(CoreError::InvalidChannelCount(settings.channel_count));
     }
 
+    if matches!(settings.mode, CaptureMode::Buffer) && model.memory_bits == 0 {
+        return Err(CoreError::Decode(format!(
+            "Kingst {} has no SDRAM; use Stream mode instead of Buffer mode",
+            model.name
+        )));
+    }
+
     let sample_count = sample_count_from_duration(settings.sample_rate_hz, settings.duration_ms);
 
     // The LA series always samples its full channel width into fixed-size words;
@@ -1495,29 +2040,33 @@ pub fn capture(
     let channel_count = model.channels;
     let enabled_channels =
         resolve_enabled_channels(channel_count, &settings.enabled_channels)?;
-    let enabled_mask = enabled_channel_mask(&enabled_channels);
+    let trigger_cfg = build_trigger_config(&enabled_channels, model.channels, model.memory_bits, settings)?;
+    let sampling_cfg = build_sampling_config(
+        model,
+        settings.sample_rate_hz,
+        sample_count,
+        trigger_cfg.trigger_involved(),
+        settings.trigger_position_percent,
+    )?;
 
     // Configuration order follows the reference: threshold, capture mode,
     // trigger (which carries the enabled-channel mask), then the sampling
-    // configuration last.
+    // configuration last. User PWM (`REG_PWM_EN`) is independent of the input
+    // threshold DAC (`REG_THRESHOLD`), so active user PWM outputs are preserved.
     let threshold = if settings.threshold_volts > 0.0 {
         settings.threshold_volts
     } else {
         DEFAULT_THRESHOLD_VOLTS
     };
-    // The input threshold is generated by the same two PWM generators the user
-    // PWM feature drives, so make sure that feature is off before relying on the
-    // threshold DAC. The reference asserts the same invariant.
     let capture_mode = match settings.mode {
-        crate::models::CaptureMode::Buffer => CAPTMODE_TO_RAM,
-        crate::models::CaptureMode::Stream => CAPTMODE_STREAM,
+        CaptureMode::Buffer => CAPTMODE_TO_RAM,
+        CaptureMode::Stream => CAPTMODE_STREAM,
     };
-    ctrl_out(&handle, CMD_FPGA_SPI, REG_PWM_EN, &[0u8])?;
     set_threshold_voltage(&handle, threshold)?;
     ctrl_out(&handle, CMD_FPGA_SPI, REG_CAPT_MODE, &[capture_mode])?;
-    configure_trigger(&handle, enabled_mask)?;
-    let effective_rate =
-        configure_sampling(&handle, model, settings.sample_rate_hz, sample_count)?;
+    configure_trigger(&handle, &trigger_cfg)?;
+    configure_sampling(&handle, &sampling_cfg)?;
+    let effective_rate = sampling_cfg.effective_rate_hz;
     ctrl_out(&handle, CMD_BULK_RESET, 0x00, &[])?;
 
     // Announce the capture before any data exists, exactly as the other
@@ -1531,6 +2080,7 @@ pub fn capture(
         &enabled_channels,
         layout.unit_size as u8,
         0,
+        None,
     ));
     tracing::info!(
         target: "sigpilot::capture",
@@ -1543,43 +2093,68 @@ pub fn capture(
         enabled_channels = enabled_channels.len(),
         sample_count,
         threshold_volts = threshold,
+        trigger_involved = trigger_cfg.trigger_involved(),
+        pre_trigger_samples = sampling_cfg.pre_trigger_samples,
         "Kingst capture started"
     );
 
-    let (mut samples, mut samples_read) = match settings.mode {
-        crate::models::CaptureMode::Buffer => {
-            capture_to_memory(&handle, &layout, on_samples, progress, diagnostics)?
-        }
-        crate::models::CaptureMode::Stream => capture_streaming(
+    let expected_duration = Duration::from_millis(settings.duration_ms);
+    let (samples, samples_read, trigger_sample_index) = match settings.mode {
+        CaptureMode::Buffer => capture_to_memory(
             &handle,
-            model,
-            &enabled_channels,
-            settings,
+            &layout,
+            sample_count,
+            trigger_cfg.trigger_involved(),
+            expected_duration,
             cancel,
             on_samples,
             progress,
             diagnostics,
         )?,
+        CaptureMode::Stream => {
+            let (buf, count) = capture_streaming(
+                &handle,
+                model,
+                &enabled_channels,
+                settings,
+                cancel,
+                on_samples,
+                progress,
+                diagnostics,
+            )?;
+            (buf, count, None)
+        }
     };
 
-    // Capture-to-memory stops on a packet boundary, so the last packet's repeat
-    // count can push the total past the requested limit. Trim to what was asked
-    // for — but only there: a stream is bounded by `cancel`, not by
-    // `duration_ms`, and trimming it to the duration would throw away everything
-    // the device sent after the first few milliseconds.
-    if matches!(settings.mode, crate::models::CaptureMode::Buffer) && sample_count > 0 {
-        let wanted = sample_count as usize * layout.unit_size;
-        if samples.len() > wanted {
-            tracing::debug!(
-                target: "sigpilot::capture",
-                device_id = device_id.as_str(),
-                received_samples = samples.len() / layout.unit_size.max(1),
-                kept_samples = sample_count,
-                "trimming capture-to-memory to the requested sample count"
-            );
-            samples.truncate(wanted);
-            samples_read = sample_count;
+    let trigger_meta = trigger_sample_index.map(|raw_idx| {
+        let clamped_idx = if samples_read > 0 {
+            raw_idx.min(samples_read - 1)
+        } else {
+            0
+        };
+        CaptureTriggerMetadata {
+            sample_index: clamped_idx,
+            channel: settings.trigger_channel,
+            kind: Some(settings.trigger_kind),
+            protocol: None,
         }
+    });
+    if let Some(ref trigger) = trigger_meta {
+        let kind_label = trigger
+            .kind
+            .map(|k| format!("{k:?}"))
+            .unwrap_or_else(|| "Trigger".to_string());
+        diagnostics(DiagnosticEvent {
+            phase: "kingst-capture".to_string(),
+            level: DiagnosticLevel::Info,
+            message: format!(
+                "hardware trigger hit on D{} ({kind_label}) at sample {} ({:.6} ms)",
+                trigger.channel,
+                trigger.sample_index,
+                (trigger.sample_index as f64 / effective_rate.max(1) as f64) * 1_000.0
+            ),
+        });
+        on_trigger(trigger);
     }
 
     tracing::info!(
@@ -1590,6 +2165,7 @@ pub fn capture(
         samples = samples_read,
         requested_samples = sample_count,
         bytes = samples.len(),
+        triggered_at = trigger_meta.as_ref().map(|t| t.sample_index),
         elapsed_ms = capture_started_at.elapsed().as_secs_f64() * 1_000.0,
         "Kingst capture completed"
     );
@@ -1616,6 +2192,7 @@ pub fn capture(
             &enabled_channels,
             layout.unit_size as u8,
             samples_read,
+            trigger_meta,
         ),
         samples,
     })
@@ -1640,8 +2217,11 @@ impl StreamLayout {
     const SAMPLES_PER_BLOCK: usize = 16;
 
     fn for_model(model: &KingstModel, enabled: &[u8]) -> Self {
+        let mut sorted = enabled.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
         Self {
-            channel_masks: enabled.iter().map(|channel| 1u32 << channel).collect(),
+            channel_masks: sorted.into_iter().map(|channel| 1u32 << channel).collect(),
             entity_size: if model.channels > 16 { 4 } else { 2 },
         }
     }
@@ -1720,11 +2300,26 @@ fn expand_stream_chunk(
 /// old list here was the base clock divided by ten each time — 200, 20 and 2 MHz
 /// — which silently omitted 100, 50, 10, 5 and 1 MHz that the hardware supports
 /// and the vendor client offers.
-fn model_sample_rates(max_hz: u64) -> Vec<u64> {
-    const SERIES_MHZ: [u64; 9] = [500, 200, 100, 50, 20, 10, 5, 2, 1];
-    SERIES_MHZ
+pub fn model_sample_rates(max_hz: u64) -> Vec<u64> {
+    const SERIES_HZ: [u64; 14] = [
+        500_000_000,
+        200_000_000,
+        100_000_000,
+        50_000_000,
+        20_000_000,
+        10_000_000,
+        5_000_000,
+        2_000_000,
+        1_000_000,
+        500_000,
+        200_000,
+        100_000,
+        50_000,
+        20_000,
+    ];
+    SERIES_HZ
         .iter()
-        .map(|mhz| mhz * 1_000_000)
+        .copied()
         .filter(|rate| *rate <= max_hz)
         .collect()
 }
@@ -2008,18 +2603,137 @@ impl KingstLa2016Driver {
             None => model.bitstream_file(),
         };
         let force = crate::product_env("SIGPILOT_KINGST_FORCE_FPGA").is_some();
-        if force || !fpga_is_ready(&handle) {
+        let mut ready = !force && fpga_is_ready(&handle);
+        if !force && !ready {
+            // If a previous process was killed mid-capture (e.g. waiting on a trigger),
+            // the FPGA bitstream is still loaded but `REG_RUN` is non-idle (`0x85ea`).
+            // Halting it avoids a ~600 ms bitstream reload and preserves active PWM1/PWM2.
+            let mut init = [0u8; 1];
+            let mut run = [0u8; 2];
+            if ctrl_in(&handle, CMD_FPGA_INIT, 0, &mut init).is_ok()
+                && init[0] == 0
+                && read_fpga_register(&handle, REG_RUN, &mut run).is_ok()
+            {
+                let state = u16::from_le_bytes(run);
+                if state != 0 && (state & !0xf) == 0x85e0 && (state & 0x3) != 0x1 {
+                    let _ = set_run_mode(&handle, RUNMODE_HALT);
+                    std::thread::sleep(CAPTURE_POLL);
+                    ready = fpga_is_ready(&handle);
+                }
+            }
+        }
+        if !ready {
             sink(info(format!("Uploading Kingst FPGA bitstream {file}")));
             let bitstream = read_firmware(&firmware_dir, &file)?;
             upload_fpga_bitstream(&handle, &bitstream)?;
+            PWM_ENABLE_MASK.store(0, Ordering::Release);
+            LAST_THRESHOLD_MV.store(i32::MIN, Ordering::Release);
+            enable_fpga(&handle)?;
         }
-
-        enable_fpga(&handle)?;
 
         // Clear any stale samples left in the EP6 FIFO.
         ctrl_out(&handle, CMD_BULK_RESET, 0x00, &[])?;
 
         Ok(())
+    }
+
+    fn is_device_programmed(&self, device_id: &str) -> Result<bool> {
+        let context = Self::context()?;
+        for device in context.devices()?.iter() {
+            let desc = match device.device_descriptor() {
+                Ok(desc) => desc,
+                Err(_) => continue,
+            };
+            if !is_kingst(desc.vendor_id(), desc.product_id()) {
+                continue;
+            }
+            let candidate = device_id_for(
+                desc.vendor_id(),
+                desc.product_id(),
+                device.bus_number(),
+                device.address(),
+            );
+            if candidate == device_id {
+                return Ok(has_endpoints(&device));
+            }
+        }
+        Err(CoreError::UnsupportedDevice)
+    }
+}
+
+/// Build [`HardwareCaptureCapabilities`] for a resolved (or provisional cold-plug) Kingst model.
+pub fn capabilities_for_model(
+    device_id: &str,
+    model: &KingstModel,
+    profile_model_override: Option<String>,
+) -> HardwareCaptureCapabilities {
+    let rates = model_sample_rates(model.samplerate);
+
+    let depth_samples = (model.memory_bits as u64)
+        .saturating_mul(1024 * 1024 * 1024)
+        .checked_div(model.channels as u64)
+        .filter(|depth| *depth > 0)
+        .unwrap_or(MEMORY_SAMPLES);
+
+    let min_rate = rates.last().copied().unwrap_or(model.samplerate);
+    let mut modes = Vec::new();
+    // Capture-to-memory is bounded by the device's SDRAM (only on models with SDRAM).
+    if model.memory_bits > 0 {
+        modes.push(HardwareChannelModeInfo {
+            id: format!("KINGST_BUFFER{}", model.channels),
+            stream: false,
+            channels: model.channels,
+            default_sample_rate_hz: model.samplerate,
+            default_sample_limit: depth_samples,
+            min_sample_rate_hz: min_rate,
+            max_sample_rate_hz: model.samplerate,
+            sample_rates: rates.clone(),
+            description: format!(
+                "Use {} Channels (Max {}MHz, into device memory)",
+                model.channels,
+                model.samplerate / 1_000_000
+            ),
+        });
+    }
+    for channels in stream_channel_brackets(model.channels) {
+        let bracket_rates = stream_rates(model.samplerate, channels);
+        let fastest = bracket_rates.first().copied().unwrap_or(model.samplerate);
+        modes.push(HardwareChannelModeInfo {
+            id: format!("KINGST_STREAM{channels}"),
+            stream: true,
+            channels,
+            default_sample_rate_hz: fastest,
+            default_sample_limit: 0,
+            min_sample_rate_hz: min_rate,
+            max_sample_rate_hz: fastest,
+            sample_rates: bracket_rates,
+            description: format!(
+                "Use {channels} Channels (Max {}MHz, streamed)",
+                fastest / 1_000_000
+            ),
+        });
+    }
+
+    let default_rate = modes
+        .first()
+        .map(|mode| mode.default_sample_rate_hz)
+        .or_else(|| rates.first().copied())
+        .unwrap_or(model.samplerate);
+
+    HardwareCaptureCapabilities {
+        device_id: device_id.to_string(),
+        profile_vendor: Some("Qingdao Kingst".to_string()),
+        profile_model: profile_model_override.or_else(|| Some(model.name.to_string())),
+        usb_speed: Some("high".to_string()),
+        logic_mode: None,
+        max_channels: model.channels,
+        max_analog_channels: 0,
+        analog_sample_rates: Vec::new(),
+        default_channel_count: model.channels,
+        default_sample_rate_hz: default_rate,
+        sample_rates: rates,
+        threshold_volts: THRESHOLD_VOLTS.to_vec(),
+        channel_modes: modes,
     }
 }
 
@@ -2096,11 +2810,11 @@ impl DeviceDriver for KingstLa2016Driver {
                 // program them, so they are usable — not merely "found".
                 ready: true,
                 manufacturer: Some("Qingdao Kingst".to_string()),
-                product: model,
+                product: model.clone(),
                 serial_number: None,
                 usb_speed: Some(format!("{:?}", device.speed()).to_lowercase()),
                 logic_mode: None,
-                profile_model: None,
+                profile_model: model,
                 probe_error,
             });
         }
@@ -2109,6 +2823,23 @@ impl DeviceDriver for KingstLa2016Driver {
     }
 
     fn capabilities(&self, device_id: &str) -> Result<HardwareCaptureCapabilities> {
+        // Cold-plugged unprogrammed FX2 devices cannot answer CMD_EEPROM until
+        // MCU firmware is uploaded during `prepare` / `capture`. Return
+        // provisional LA2016 capabilities so desktop UI and CLI `devices --caps`
+        // work immediately on first plug-in without throwing a USB error.
+        if let Ok(false) = self.is_device_programmed(device_id) {
+            tracing::debug!(
+                target: "sigpilot::device",
+                device_id,
+                "Kingst FX2 is unprogrammed; returning provisional LA2016 capabilities until prepare()"
+            );
+            return Ok(capabilities_for_model(
+                device_id,
+                &PROVISIONAL_COLDPLUG_MODEL,
+                Some("LA2016 (unprepared)".to_string()),
+            ));
+        }
+
         // Same staleness caveat as `prepare`: the id may predate a
         // re-enumeration caused by a firmware upload.
         let handle = match self.open_device(device_id) {
@@ -2117,90 +2848,46 @@ impl DeviceDriver for KingstLa2016Driver {
                 // Falling back to a different device than the caller asked for
                 // is invisible otherwise: the capabilities look perfectly valid
                 // and belong to another board.
-                let prepared = self.prepared_device_id()?;
+                if let Ok(prepared) = self.prepared_device_id() {
+                    tracing::warn!(
+                        target: "sigpilot::device",
+                        device_id,
+                        resolved_device_id = prepared.as_str(),
+                        "requested device id would not open; asking the programmed device instead"
+                    );
+                    self.open_device(&prepared)?
+                } else {
+                    // Check if any unprogrammed Kingst board is present.
+                    let any_kingst = self.list_devices()?.into_iter().next();
+                    if let Some(dev) = any_kingst {
+                        return Ok(capabilities_for_model(
+                            &dev.id,
+                            &PROVISIONAL_COLDPLUG_MODEL,
+                            Some("LA2016 (unprepared)".to_string()),
+                        ));
+                    }
+                    return Err(CoreError::UnsupportedDevice);
+                }
+            }
+        };
+        let identity = match read_identity(&handle) {
+            Ok(identity) => identity,
+            Err(err) => {
                 tracing::warn!(
                     target: "sigpilot::device",
                     device_id,
-                    resolved_device_id = prepared.as_str(),
-                    "requested device id would not open; asking the programmed device instead"
+                    error = %err,
+                    "EEPROM identity read failed; returning provisional LA2016 capabilities"
                 );
-                self.open_device(&prepared)?
+                return Ok(capabilities_for_model(
+                    device_id,
+                    &PROVISIONAL_COLDPLUG_MODEL,
+                    Some("LA2016 (unprepared)".to_string()),
+                ));
             }
         };
-        let identity = read_identity(&handle)?;
         let model = identity.model();
-
-        let rates = model_sample_rates(model.samplerate);
-
-        let depth_samples = (model.memory_bits as u64)
-            .saturating_mul(1024 * 1024 * 1024)
-            .checked_div(model.channels as u64)
-            .filter(|depth| *depth > 0)
-            .unwrap_or(MEMORY_SAMPLES);
-
-        let capabilities = HardwareCaptureCapabilities {
-            device_id: device_id.to_string(),
-            profile_vendor: Some("Qingdao Kingst".to_string()),
-            profile_model: Some(model.name.to_string()),
-            usb_speed: Some("high".to_string()),
-            logic_mode: None,
-            max_channels: model.channels,
-            max_analog_channels: 0,
-            analog_sample_rates: Vec::new(),
-            default_channel_count: model.channels,
-            default_sample_rate_hz: rates.first().copied().unwrap_or(model.samplerate),
-            sample_rates: rates.clone(),
-            threshold_volts: THRESHOLD_VOLTS.to_vec(),
-            channel_modes: {
-                let min_rate = rates.last().copied().unwrap_or(model.samplerate);
-                // Capture-to-memory is bounded by the device's SDRAM and not by
-                // the link, so it offers the whole rate table at every channel
-                // count — which is what the vendor client does too.
-                let mut modes = vec![HardwareChannelModeInfo {
-                    id: format!("KINGST_BUFFER{}", model.channels),
-                    stream: false,
-                    channels: model.channels,
-                    default_sample_rate_hz: model.samplerate,
-                    default_sample_limit: depth_samples,
-                    min_sample_rate_hz: min_rate,
-                    max_sample_rate_hz: model.samplerate,
-                    sample_rates: rates.clone(),
-                    description: format!(
-                        "Use {} Channels (Max {}MHz, into device memory)",
-                        model.channels,
-                        model.samplerate / 1_000_000
-                    ),
-                }];
-                // Streaming is bounded by what the link carries, so it gets one
-                // entry per bracket and the client's `channels >= count` filter
-                // then picks the right ceiling for however many channels are
-                // enabled. The entries used to be a single one, which is not
-                // merely coarser: the client selects a channel mode by matching
-                // `stream` against the capture mode it is about to run, and the
-                // UI's "Looping" mode is `CaptureMode::Stream`, so with no
-                // streaming entry at all the rate and channel options fell back
-                // to generic defaults instead of the device's own.
-                for channels in stream_channel_brackets(model.channels) {
-                    let bracket_rates = stream_rates(model.samplerate, channels);
-                    let fastest = bracket_rates.first().copied().unwrap_or(model.samplerate);
-                    modes.push(HardwareChannelModeInfo {
-                        id: format!("KINGST_STREAM{channels}"),
-                        stream: true,
-                        channels,
-                        default_sample_rate_hz: fastest,
-                        default_sample_limit: 0,
-                        min_sample_rate_hz: min_rate,
-                        max_sample_rate_hz: fastest,
-                        sample_rates: bracket_rates,
-                        description: format!(
-                            "Use {channels} Channels (Max {}MHz, streamed)",
-                            fastest / 1_000_000
-                        ),
-                    });
-                }
-                modes
-            },
-        };
+        let capabilities = capabilities_for_model(device_id, model, None);
         tracing::debug!(
             target: "sigpilot::device",
             device_id,
@@ -2419,6 +3106,11 @@ mod tests {
                 5_000_000,
                 2_000_000,
                 1_000_000,
+                500_000,
+                200_000,
+                100_000,
+                50_000,
+                20_000,
             ]
         );
         // A model whose ceiling is lower stops at its own ceiling.
@@ -2558,5 +3250,192 @@ mod tests {
         assert!(!descriptor.id_schemes.iter().any(|scheme| scheme == "usb"));
         assert!(driver.owns_device("usb-kingst:77a1:01a2:3:9"));
         assert!(!driver.owns_device("usb:1a86:5237:1:4"));
+    }
+
+    #[test]
+    fn encodes_rising_and_falling_edge_triggers_with_level_guards() {
+        let mut settings = CaptureSettings {
+            mode: CaptureMode::Buffer,
+            trigger_enabled: true,
+            trigger_channel: 0,
+            trigger_kind: CaptureTriggerKind::Rising,
+            trigger_high_mask: 1 << 2,
+            trigger_low_mask: 1 << 3,
+            trigger_position_percent: 25,
+            ..Default::default()
+        };
+        let cfg = build_trigger_config(&[0, 1, 2, 3], 16, 1, &settings).unwrap();
+        assert_eq!(cfg.channels, 0b1111);
+        // Triggering channels: D0 (rising), D2 (high), D3 (low)
+        assert_eq!(cfg.enabled, (1 << 0) | (1 << 2) | (1 << 3));
+        // Level bits: D2 and D3 are level; D0 is edge (0)
+        assert_eq!(cfg.level, (1 << 2) | (1 << 3));
+        // high_or_falling: D0 rising (0), D2 high (1), D3 low (0)
+        assert_eq!(cfg.high_or_falling, 1 << 2);
+        let bytes = cfg.to_le_bytes();
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0b1111);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), cfg.enabled);
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), cfg.level);
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), cfg.high_or_falling);
+
+        // Falling edge sets bit in high_or_falling while keeping level bit 0
+        settings.trigger_kind = CaptureTriggerKind::Falling;
+        let falling = build_trigger_config(&[0, 1, 2, 3], 16, 1, &settings).unwrap();
+        assert_eq!(falling.level, (1 << 2) | (1 << 3));
+        assert_eq!(falling.high_or_falling, (1 << 0) | (1 << 2));
+    }
+
+    #[test]
+    fn encodes_level_only_triggers_and_rejects_invalid_trigger_configs() {
+        let high_only = CaptureSettings {
+            mode: CaptureMode::Buffer,
+            trigger_enabled: true,
+            trigger_channel: 1,
+            trigger_kind: CaptureTriggerKind::High,
+            trigger_low_mask: 1 << 0,
+            ..Default::default()
+        };
+        let cfg = build_trigger_config(&[0, 1], 16, 1, &high_only).unwrap();
+        assert_eq!(cfg.enabled, 0b11);
+        assert_eq!(cfg.level, 0b11);
+        assert_eq!(cfg.high_or_falling, 1 << 1);
+
+        // Stream mode cannot use hardware trigger
+        let mut stream_trig = high_only.clone();
+        stream_trig.mode = CaptureMode::Stream;
+        assert!(build_trigger_config(&[0, 1], 16, 1, &stream_trig).is_err());
+
+        // Memory-less LA1010 cannot use hardware trigger
+        assert!(build_trigger_config(&[0, 1], 16, 0, &high_only).is_err());
+
+        // Conflicting high & low on same channel
+        let mut conflict = high_only.clone();
+        conflict.trigger_high_mask = 1 << 0;
+        assert!(build_trigger_config(&[0, 1], 16, 1, &conflict).is_err());
+
+        // Edge + level on same channel
+        let edge_conflict = CaptureSettings {
+            mode: CaptureMode::Buffer,
+            trigger_enabled: true,
+            trigger_channel: 0,
+            trigger_kind: CaptureTriggerKind::Rising,
+            trigger_high_mask: 1 << 0,
+            ..Default::default()
+        };
+        assert!(build_trigger_config(&[0, 1], 16, 1, &edge_conflict).is_err());
+
+        // Trigger channel not enabled
+        assert!(build_trigger_config(&[1, 2], 16, 1, &edge_conflict).is_err());
+    }
+
+    #[test]
+    fn encodes_sampling_config_with_pre_trigger_and_500mhz_baseclock() {
+        let la2016 = &MODELS[lookup_model(0x08, 0x00).unwrap()];
+        let cfg = build_sampling_config(la2016, 50_000_000, 1_000_000, true, 25).unwrap();
+        assert_eq!(cfg.divider, 4);
+        assert_eq!(cfg.effective_rate_hz, 50_000_000);
+        assert_eq!(cfg.limit_samples, 1_000_000);
+        assert_eq!(cfg.pre_trigger_samples, 250_000);
+        // 1 Gbit = 128 MiB -> 25% = 32 MiB
+        assert_eq!(cfg.pre_trigger_memory, 32 * 1024 * 1024);
+        let wire = cfg.to_le_bytes();
+        assert_eq!(wire[13..15], 4u16.to_le_bytes());
+        assert_eq!(wire[15], 0);
+
+        // LA5016 uses an 800 MHz baseclock: 500 MHz -> div 1 capped to 500 MHz; 200 MHz -> div 4
+        let la5016 = &MODELS[lookup_model(0x05, 0x00).unwrap()];
+        let fast = build_sampling_config(la5016, 500_000_000, 100_000, false, 0).unwrap();
+        assert_eq!(fast.divider, 1);
+        assert_eq!(fast.effective_rate_hz, 500_000_000);
+        assert_eq!(fast.pre_trigger_samples, 0);
+        assert_eq!(fast.pre_trigger_memory, 0x100);
+        let mid = build_sampling_config(la5016, 200_000_000, 100_000, false, 0).unwrap();
+        assert_eq!(mid.divider, 4);
+        assert_eq!(mid.effective_rate_hz, 200_000_000);
+    }
+
+    #[test]
+    fn locates_exact_trigger_sample_index_from_rle_packet_count() {
+        let layout = TransferLayout::for_model(&MODELS[lookup_model(0x08, 0x00).unwrap()]);
+        let mut chunk = Vec::new();
+        // 5 packets in one 16-byte transfer: reps = 10, 20, 5, 15, 3
+        for (pins, reps) in [(0x0000u16, 10u8), (0x0001, 20), (0x0000, 5), (0x0002, 15), (0x0003, 3)] {
+            chunk.extend_from_slice(&pins.to_le_bytes());
+            chunk.push(reps);
+        }
+        chunk.push(0x01); // seq byte
+
+        // Trigger after 2 packets -> sample index = 10 + 20 = 30
+        let mut samples = Vec::new();
+        let mut tracker = TriggerPacketTracker::new(true, 2);
+        let emitted = expand_chunk_with_trigger(&chunk, &layout, &mut samples, &mut tracker).unwrap();
+        assert_eq!(emitted, 53);
+        assert_eq!(tracker.trigger_sample_index, Some(30));
+
+        // 0 packets before trigger -> sample index = 0
+        let mut samples0 = Vec::new();
+        let mut tracker0 = TriggerPacketTracker::new(true, 0);
+        expand_chunk_with_trigger(&chunk, &layout, &mut samples0, &mut tracker0).unwrap();
+        assert_eq!(tracker0.trigger_sample_index, Some(0));
+    }
+
+    #[test]
+    fn encodes_kingst_pwm_config_across_frequency_and_duty_range() {
+        let (cfg, payload) = build_pwm_config(&PwmSettings {
+            enabled: true,
+            frequency_hz: 1_000_000.0,
+            duty_percent: 25.0,
+        })
+        .unwrap();
+        assert_eq!(cfg.period_ticks, 200);
+        assert_eq!(cfg.high_ticks, 50);
+        assert!((cfg.effective_frequency_hz - 1_000_000.0).abs() < 1e-6);
+        assert!((cfg.effective_duty_percent - 25.0).abs() < 1e-6);
+        assert_eq!(&payload[0..4], &200u32.to_le_bytes());
+        assert_eq!(&payload[4..8], &50u32.to_le_bytes());
+
+        // Max 20 MHz -> period = 10, 50% duty -> high = 5
+        let (fast, _) = build_pwm_config(&PwmSettings {
+            enabled: true,
+            frequency_hz: 20_000_000.0,
+            duty_percent: 50.0,
+        })
+        .unwrap();
+        assert_eq!(fast.period_ticks, 10);
+        assert_eq!(fast.high_ticks, 5);
+
+        // Out of bounds rejected
+        assert!(build_pwm_config(&PwmSettings {
+            enabled: true,
+            frequency_hz: 25_000_000.0,
+            duty_percent: 50.0,
+        })
+        .is_err());
+        assert!(build_pwm_config(&PwmSettings {
+            enabled: true,
+            frequency_hz: 1_000.0,
+            duty_percent: 105.0,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn builds_capabilities_for_coldplug_la2016_and_memoryless_la1010() {
+        let cold = capabilities_for_model(
+            "usb-kingst:77a1:01a2:1:2",
+            &PROVISIONAL_COLDPLUG_MODEL,
+            Some("LA2016 (unprepared)".to_string()),
+        );
+        assert_eq!(cold.max_channels, 16);
+        assert_eq!(cold.profile_model.as_deref(), Some("LA2016 (unprepared)"));
+        assert!(cold.channel_modes.iter().any(|m| !m.stream && m.id == "KINGST_BUFFER16"));
+        assert!(cold.channel_modes.iter().any(|m| m.stream && m.channels == 3));
+        assert!(cold.threshold_volts.contains(&1.8));
+        assert!(cold.threshold_volts.contains(&0.8));
+
+        let la1010 = &MODELS[lookup_model(0x04, 0x00).unwrap()];
+        let la1010_caps = capabilities_for_model("usb-kingst:77a1:01a2:1:3", la1010, None);
+        assert!(!la1010_caps.channel_modes.iter().any(|m| !m.stream));
+        assert!(la1010_caps.channel_modes.iter().any(|m| m.stream));
     }
 }

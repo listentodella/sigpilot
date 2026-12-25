@@ -154,7 +154,7 @@ impl CaptureService {
         })
     }
     pub fn capabilities(&self) -> Value {
-        json!({"available":true,"max_capture_bytes":"67108864","max_timeout_ms":60000,"max_retained_captures":MAX_CAPTURES,"max_retained_jobs":MAX_JOBS,"request_replay_seconds":RETENTION.as_secs(),"one_running_capture":true,"modes":["buffer","stream"],"hardware_trigger":"pxlogic_only","protocol_trigger":true,"new_session_only":true})
+        json!({"available":true,"max_capture_bytes":"67108864","max_timeout_ms":60000,"max_retained_captures":MAX_CAPTURES,"max_retained_jobs":MAX_JOBS,"request_replay_seconds":RETENTION.as_secs(),"one_running_capture":true,"modes":["buffer","stream"],"hardware_trigger":"pxlogic_and_kingst_buffer","protocol_trigger":true,"new_session_only":true})
     }
     pub fn devices(&self) -> Result<Value> {
         let devices = self
@@ -553,11 +553,18 @@ fn validate(
         ..Default::default()
     };
     if let Some(trigger) = &request.hardware_trigger {
-        if !request.device_id.starts_with("usb:")
-            || caps.profile_vendor.as_deref() != Some("PX_Tool")
-        {
+        let is_pxlogic = request.device_id.starts_with("usb:")
+            && caps.profile_vendor.as_deref() == Some("PX_Tool");
+        let is_kingst = request.device_id.starts_with("usb-kingst:")
+            && caps.profile_vendor.as_deref() == Some("Qingdao Kingst");
+        if !is_pxlogic && !is_kingst {
             return Err(invalid(
-                "Hardware triggering is available only for PXLogic devices",
+                "Hardware triggering is available only for PXLogic and Kingst devices",
+            ));
+        }
+        if is_kingst && stream {
+            return Err(invalid(
+                "Kingst hardware triggering requires buffer mode (on-device SDRAM)",
             ));
         }
         if request.protocol_trigger.is_some() {
@@ -574,8 +581,19 @@ fn validate(
         settings.trigger_high_mask = trigger.high_mask;
         settings.trigger_low_mask = trigger.low_mask;
         settings.trigger_position_percent = trigger.position_percent;
-        sigpilot_core::capture_profile_from_settings(&settings, channels)
+        if is_kingst {
+            let has_sdram = caps.channel_modes.iter().any(|m| !m.stream);
+            sigpilot_core::kingst_la2016::build_trigger_config(
+                &settings.enabled_channels,
+                caps.max_channels,
+                u8::from(has_sdram),
+                &settings,
+            )
             .map_err(|e| invalid(&e.to_string()))?;
+        } else {
+            sigpilot_core::capture_profile_from_settings(&settings, channels)
+                .map_err(|e| invalid(&e.to_string()))?;
+        }
     }
     // Kingst and Saleae return all physical channels (unitsize = 2) even for a
     // narrow enabled subset; use device width for the preflight to avoid
@@ -769,7 +787,7 @@ pub(crate) fn tool_catalog(can_capture: bool) -> Vec<rmcp::model::Tool> {
         crate::tool("sigpilot_get_device_capabilities","Read actual device channel modes, supported sample rates, thresholds and MCP acquisition budgets. Sample rates and sample limits are exact decimal strings. May probe device descriptors but does not load firmware or start sampling.",json!({"device_id":id}),&["device_id"],true,true),
     ];
     if can_capture {
-        tools.push(crate::tool("sigpilot_start_capture","Start a bounded digital acquisition in a NEW session, never overwrite an existing waveform. May prepare device firmware/FPGA before sampling. Inspect device capabilities first. sample_rate_hz is a decimal string; other bounded sizes are JSON integers. Buffer uses duration_ms; Stream runs until stopped, buffer full, protocol match or timeout_ms. At most 64 MiB, 60 seconds and 8 retained captures. Hardware edge/level triggers are PXLogic-only, with an explicit timeout; external triggers and outputs are not exposed. Optional typed analyzers configure Demo generation and GUI; protocol_trigger is the desktop software trigger, with timeout >= max_wait+post+5000 ms. Returns a job immediately; poll get_capture_status for finalized capture/context. Use same request_id and parameters to replay for15minutes; disconnect/cancel of this MCP request does NOT stop acquisition.",json!({"request_id":id,"device_id":id,"sample_rate_hz":exact,"enabled_channels":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":channel},"mode":{"type":"string","enum":["buffer","stream"]},"duration_ms":{"type":"integer","minimum":1,"maximum":60000},"buffer_size_mb":{"type":"integer","minimum":1,"maximum":64},"threshold_volts":{"type":"number","minimum":0,"maximum":6.668,"default":1.8},"timeout_ms":{"type":"integer","minimum":1,"maximum":60000,"default":60000},"analyzers":{"type":"array","maxItems":8,"items":decoder},"protocol_trigger":trigger,"hardware_trigger":{"type":"object","additionalProperties":false,"required":["channel","kind"],"properties":{"channel":channel,"kind":{"type":"string","enum":["Rising","Falling","High","Low"]},"high_mask":{"type":"integer","minimum":0,"maximum":4294967295u64,"default":0},"low_mask":{"type":"integer","minimum":0,"maximum":4294967295u64,"default":0},"position_percent":{"type":"integer","minimum":0,"maximum":100,"default":50}}}}),&["request_id","device_id","sample_rate_hz","enabled_channels","mode","duration_ms","buffer_size_mb"],false,true));
+        tools.push(crate::tool("sigpilot_start_capture","Start a bounded digital acquisition in a NEW session, never overwrite an existing waveform. May prepare device firmware/FPGA before sampling. Inspect device capabilities first. sample_rate_hz is a decimal string; other bounded sizes are JSON integers. Buffer uses duration_ms; Stream runs until stopped, buffer full, protocol match or timeout_ms. At most 64 MiB, 60 seconds and 8 retained captures. Hardware edge/level triggers are supported on PXLogic and Kingst (Buffer mode), with an explicit timeout; external triggers and outputs are not exposed. Optional typed analyzers configure Demo generation and GUI; protocol_trigger is the desktop software trigger, with timeout >= max_wait+post+5000 ms. Returns a job immediately; poll get_capture_status for finalized capture/context. Use same request_id and parameters to replay for15minutes; disconnect/cancel of this MCP request does NOT stop acquisition.",json!({"request_id":id,"device_id":id,"sample_rate_hz":exact,"enabled_channels":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":channel},"mode":{"type":"string","enum":["buffer","stream"]},"duration_ms":{"type":"integer","minimum":1,"maximum":60000},"buffer_size_mb":{"type":"integer","minimum":1,"maximum":64},"threshold_volts":{"type":"number","minimum":0,"maximum":6.668,"default":1.8},"timeout_ms":{"type":"integer","minimum":1,"maximum":60000,"default":60000},"analyzers":{"type":"array","maxItems":8,"items":decoder},"protocol_trigger":trigger,"hardware_trigger":{"type":"object","additionalProperties":false,"required":["channel","kind"],"properties":{"channel":channel,"kind":{"type":"string","enum":["Rising","Falling","High","Low"]},"high_mask":{"type":"integer","minimum":0,"maximum":4294967295u64,"default":0},"low_mask":{"type":"integer","minimum":0,"maximum":4294967295u64,"default":0},"position_percent":{"type":"integer","minimum":0,"maximum":100,"default":50}}}}),&["request_id","device_id","sample_rate_hz","enabled_channels","mode","duration_ms","buffer_size_mb"],false,true));
     }
     // Poll/stop/release remain available if permission was disabled after a job
     // was accepted. They cannot affect another caller's or GUI's acquisition.
@@ -1142,6 +1160,32 @@ mod tests {
             max_wait_ms: 1,
         });
         assert!(validate(&r, &caps).is_err());
+
+        // Kingst LA2016 supports hardware triggers in Buffer mode and rejects Stream mode
+        let kingst_caps = sigpilot_core::kingst_la2016::capabilities_for_model(
+            "usb-kingst:77a1:01a2:1:5",
+            sigpilot_core::kingst_la2016::la2016_model(),
+            None,
+        );
+        let mut kr = request("kingst-hw-trigger");
+        kr.device_id = "usb-kingst:77a1:01a2:1:5".into();
+        kr.mode = AcquisitionMode::Buffer;
+        kr.sample_rate_hz = 20_000_000.into();
+        kr.enabled_channels = vec![0, 1];
+        kr.threshold_volts = 1.8;
+        kr.hardware_trigger = Some(HardwareTrigger {
+            channel: 0,
+            kind: sigpilot_core::CaptureTriggerKind::Rising,
+            high_mask: 1 << 1,
+            low_mask: 0,
+            position_percent: 25,
+        });
+        let validated = validate(&kr, &kingst_caps).unwrap();
+        assert!(validated.trigger_enabled);
+        assert_eq!(validated.trigger_position_percent, 25);
+
+        kr.mode = AcquisitionMode::Stream;
+        assert!(validate(&kr, &kingst_caps).is_err());
     }
     #[tokio::test]
     async fn real_demo_software_trigger_returns_cropped_t0_for_analysis() {
