@@ -4,6 +4,7 @@
   "captureBeforeRange": "请先采集数据，再添加区域测量",
   "captureBeforeSingleMarker": "请先采集数据，再添加单个标记",
   "captureComplete": "采集完成",
+  "captureStreamInterrupted": "USB 数据流中断，采集已停止",
   "captureStoppedEmpty": "采集已停止，尚未收到样点",
   "captureOpened": "已打开采集文件",
   "captureOpenedWithAnalyzers_one": "已打开采集文件 - 恢复了 {{count}} 个解码器",

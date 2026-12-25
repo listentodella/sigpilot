@@ -696,30 +696,10 @@ const DEFAULT_THRESHOLD_VOLTS: f64 = 3.3;
 /// Bulk read size. The reference uses 512 KiB with an 8-deep transfer pool;
 /// a single synchronous reader is enough here.
 const BULK_CHUNK: usize = 512 * 1024;
-/// Read size for streaming.
-///
-/// A bulk IN transfer that reaches its timeout is cancelled, and the
-/// synchronous API drops whatever the transfer had already received. The buffer
-/// therefore has to fill comfortably inside the read timeout — at 512 KiB the
-/// device never filled it, so every read timed out and threw its bytes away.
-///
-/// Bigger is not better, which is the trap here: 256 KiB makes the device stop
-/// delivering after the first transfer, and 64 KiB reached only 55% of the
-/// rate against 32 KiB's 80-83%. The FX2 does not cope with large transfers.
-/// Sustained throughput stays below the device's maximum either way, which is
-/// what the reference driver's pool of concurrent transfers is for.
-/// Fallback read size when the rate cannot be turned into one, which only
-/// happens for a degenerate configuration.
 const STREAM_CHUNK_MIN: usize = 32 * 1024;
-/// Timeout for one streaming read. Sized against `STREAM_CHUNK`: the buffer has
-/// to fill well inside it, which at the measured ~15 MB/s is 17 ms.
-/// Transfers kept in flight on the sample endpoint.
-///
-/// This is the number that decides whether the capture survives a busy host. The
-/// device tolerates about two milliseconds of stall before its stream dies and
-/// cannot be restarted; eight transfers of ten milliseconds each give it roughly
-/// eighty milliseconds of queue to write into instead.
-const POOL_DEPTH: usize = bulk_in_pool::DEFAULT_POOL_DEPTH;
+const STREAM_QUEUE_TARGET: Duration = Duration::from_millis(250);
+const STREAM_QUEUE_DEPTH_MAX: usize = 24;
+pub const STREAM_STALLED_PHASE: &str = "kingst-stream-stalled";
 
 /// How long one service call may wait for data before returning, so the caller
 /// can notice a cancellation promptly.
@@ -729,9 +709,6 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPTURE_POLL: Duration = Duration::from_millis(20);
 /// Timeout for one bulk read. Long enough for a full 512 KiB chunk.
 const BULK_TIMEOUT: Duration = Duration::from_millis(500);
-/// How long a stream may produce nothing before it is treated as stalled.
-/// Empty transfers are normal; a gap this long is not.
-const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Byte-level layout of one transfer in device memory.
 ///
@@ -1564,25 +1541,7 @@ fn capture_to_memory(
     Ok((samples, samples_read, tracker.trigger_sample_index))
 }
 
-/// Stream samples straight to the host, bypassing the device's SDRAM.
-///
-/// Runs until `cancel` is set. A stream is deliberately open-ended, matching
-/// how the real-hardware backends behave: the caller stops it, and the app does
-/// so when its capture buffer fills. `duration_ms` does not bound a stream —
-/// only the demo backend treats it as a limit, and honouring it here would cut
-/// every capture off after the client's default of a few milliseconds.
-///
-/// The run mode is set as late as possible, immediately before the first read:
-/// the reference notes that a pause between starting the run mode and receiving
-/// data stalls the stream, because the FX2 FIFO overflows in the meantime.
 /// Block size that streaming accumulates samples in.
-///
-/// Blocks rather than one `Vec`, because a `Vec` grows by doubling and every
-/// doubling copies everything captured so far. Tens of megabytes in, that copy
-/// runs for milliseconds, and for those milliseconds no USB read is in flight:
-/// the FX2 FIFO overflows and the device stops sending. Captures were observed
-/// ending just past 2, 8, 13, 16, 32, 62 and 64 MB — the doubling points of
-/// exactly such a `Vec`, which is what pointed at this.
 const SAMPLE_BLOCK: usize = 4 * 1024 * 1024;
 
 /// Stream samples, accumulated in fixed-size blocks.
@@ -1597,9 +1556,23 @@ struct SampleBlocks {
 }
 
 impl SampleBlocks {
-    fn new(block_bytes: usize) -> Self {
+    fn for_stream(buffer_size_mb: u64, max_chunk_bytes: usize) -> Self {
+        let initial_bytes = if cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+            (buffer_size_mb as usize)
+                .saturating_mul(1024 * 1024)
+                .saturating_add(max_chunk_bytes)
+                .max(SAMPLE_BLOCK)
+        } else {
+            SAMPLE_BLOCK
+        };
+        Self::new(initial_bytes)
+    }
+
+    fn new(initial_bytes: usize) -> Self {
         let mut open = Vec::new();
-        open.reserve_exact(block_bytes);
+        if open.try_reserve_exact(initial_bytes).is_err() {
+            open.reserve_exact(SAMPLE_BLOCK);
+        }
         Self {
             blocks: Vec::new(),
             open,
@@ -1611,10 +1584,9 @@ impl SampleBlocks {
     /// The slice is contiguous because a block is closed only *before* an append
     /// that would not fit, never in the middle of one.
     fn extend(&mut self, bytes: &[u8]) -> &[u8] {
-        if !self.open.is_empty() && self.open.len() + bytes.len() > SAMPLE_BLOCK {
-            let full = std::mem::replace(&mut self.open, Vec::new());
-            self.blocks.push(full);
-            self.open.reserve_exact(SAMPLE_BLOCK);
+        if !self.open.is_empty() && self.open.len() + bytes.len() > self.open.capacity() {
+            self.blocks.push(std::mem::take(&mut self.open));
+            self.open.reserve_exact(SAMPLE_BLOCK.max(bytes.len()));
         }
         let before = self.open.len();
         self.open.extend_from_slice(bytes);
@@ -1627,8 +1599,8 @@ impl SampleBlocks {
         }
         let total = self.blocks.iter().map(Vec::len).sum::<usize>() + self.open.len();
         let mut flat = Vec::with_capacity(total);
-        for block in &self.blocks {
-            flat.extend_from_slice(block);
+        for block in self.blocks {
+            flat.extend_from_slice(&block);
         }
         flat.extend_from_slice(&self.open);
         flat
@@ -1688,12 +1660,14 @@ fn capture_streaming(
     )
     .unwrap_or(STREAM_CHUNK_MIN)
     .max(STREAM_CHUNK_MIN);
+    let depth = stream.queue_depth(settings.sample_rate_hz, stream_chunk);
+    let stall_timeout = stream.stall_timeout(settings.sample_rate_hz, stream_chunk);
 
     diagnostics(DiagnosticEvent {
         phase: "kingst-capture".to_string(),
         level: DiagnosticLevel::Info,
         message: format!(
-            "streaming {} channels, {} bytes per block of {} samples, {} KiB per read, until cancelled",
+            "streaming {} channels, {} bytes per block of {} samples, {} KiB per read, {depth} queued reads, until cancelled",
             stream.channel_masks.len(),
             stream.block_bytes(),
             StreamLayout::SAMPLES_PER_BLOCK,
@@ -1701,20 +1675,18 @@ fn capture_streaming(
         ),
     });
 
-    set_run_mode(handle, RUNMODE_RUN)?;
-    ctrl_out(handle, CMD_BULK_START, 0x00, &[])?;
-
     let mut parser = StreamParser::default();
-    let mut blocks = SampleBlocks::new(SAMPLE_BLOCK);
-    let mut expanded: Vec<u8> = Vec::new();
+    let expanded_chunk = stream_chunk.div_ceil(stream.block_bytes())
+        * StreamLayout::SAMPLES_PER_BLOCK
+        * stream.entity_size;
+    let mut blocks = SampleBlocks::for_stream(settings.buffer_size_mb, expanded_chunk);
+    let mut expanded = Vec::with_capacity(expanded_chunk);
     let mut samples_read = 0u64;
     let mut raw_preview: Vec<u8> = Vec::new();
-    let mut last_data = Instant::now();
     let mut worst_gap = Duration::ZERO;
     // A per-second rate line, because "it stopped early" needs a timeline to be
     // diagnosable: this shows whether the device produced steadily and then
     // stopped, or trickled from the start.
-    let mut rate_window = Instant::now();
     let mut rate_mark = 0u64;
     // Experiment, not a feature: hold the reader still for a chosen number of
     // milliseconds, once, after data has started arriving. Whatever the device
@@ -1728,38 +1700,35 @@ fn capture_streaming(
     let mut stall_probe: Option<u64> = (stall_probe_ms > 0).then_some(stall_probe_ms);
     let mut stall_at: Option<u64> = None;
 
-    // The pool is what keeps this capture alive. A single transfer in flight is
-    // not enough for a device that tolerates two milliseconds of host stall;
-    // eight give it a queue to write into while the host is busy elsewhere.
-    let mut pool = BulkInPool::start(handle, EP_CAPTURE_DATA, stream_chunk, POOL_DEPTH)?;
+    let mut pool = BulkInPool::start(handle, EP_CAPTURE_DATA, stream_chunk, depth)?;
+    if let Err(error) = set_run_mode(handle, RUNMODE_RUN)
+        .and_then(|()| ctrl_out(handle, CMD_BULK_START, 0x00, &[]))
+    {
+        pool.stop();
+        let _ = set_run_mode(handle, RUNMODE_HALT);
+        return Err(error);
+    }
 
+    let mut last_data = Instant::now();
+    let mut rate_window = last_data;
     let mut stalled = false;
     let mut failure: Option<CoreError> = None;
     loop {
         if cancel.load(Ordering::Acquire) {
             break;
         }
-        // Empty transfers are legal while a stream is running, but a long gap
-        // means the device stopped producing rather than merely being idle.
-        if last_data.elapsed() > STREAM_STALL_TIMEOUT {
-            stalled = true;
-            diagnostics(DiagnosticEvent {
-                phase: "kingst-capture".to_string(),
-                level: DiagnosticLevel::Warn,
-                message: format!(
-                    "no stream data for {STREAM_STALL_TIMEOUT:?}; stopping after {samples_read} samples"
-                ),
-            });
-            break;
-        }
-
         if let Some(ms) = stall_probe.take() {
             stall_at = Some(samples_read);
             std::thread::sleep(Duration::from_millis(ms));
         }
 
-        let serviced_at = Instant::now();
         let serviced = pool.service(SERVICE_SLICE, &mut |chunk: &[u8]| {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let now = Instant::now();
+            worst_gap = worst_gap.max(now.duration_since(last_data));
+            last_data = now;
             if raw_preview.len() < 64 {
                 let take = (64 - raw_preview.len()).min(chunk.len());
                 raw_preview.extend_from_slice(&chunk[..take]);
@@ -1799,25 +1768,31 @@ fn capture_streaming(
             Ok(())
         });
 
-        match serviced {
-            Ok(delivered) => {
-                if delivered.bytes > 0 {
-                    last_data = Instant::now();
-                    let gap = serviced_at.elapsed();
-                    if gap > worst_gap {
-                        worst_gap = gap;
-                    }
-                }
-            }
+        let delivered = match serviced {
+            Ok(delivered) => delivered,
             Err(error) => {
                 failure = Some(error);
                 break;
             }
-        }
+        };
         if pool.device_gone() {
             failure = Some(CoreError::Usb(
                 "the Kingst device disappeared during a stream".to_string(),
             ));
+            break;
+        }
+        if delivered.bytes == 0
+            && last_data.elapsed() >= stall_timeout
+            && !cancel.load(Ordering::Acquire)
+        {
+            stalled = true;
+            diagnostics(DiagnosticEvent {
+                phase: STREAM_STALLED_PHASE.to_string(),
+                level: DiagnosticLevel::Warn,
+                message: format!(
+                    "no stream data for {stall_timeout:?}; stopping after {samples_read} samples"
+                ),
+            });
             break;
         }
     }
@@ -1825,6 +1800,7 @@ fn capture_streaming(
     // Cancel before halting: the device must not be told to stop while the host
     // still has reads queued against it.
     pool.stop();
+    let halt = set_run_mode(handle, RUNMODE_HALT);
     if let Some(error) = failure {
         tracing::error!(
             target: "sigpilot::capture",
@@ -1836,9 +1812,7 @@ fn capture_streaming(
         return Err(error);
     }
 
-    // Always halt, including on the cancel path, or the device keeps streaming
-    // into a FIFO nobody is draining.
-    set_run_mode(handle, RUNMODE_HALT)?;
+    halt?;
 
     // Both the log file and the diagnostic sink: the sink reaches the UI, which
     // is no help when reading a log after the fact, and this is the one line
@@ -1852,6 +1826,9 @@ fn capture_streaming(
         target: "sigpilot::device",
         samples = samples_read,
         bytes = samples_read * unit_size,
+        depth,
+        stream_chunk,
+        worst_gap_ms = worst_gap.as_secs_f64() * 1000.0,
         reason,
         "Kingst stream finished"
     );
@@ -2169,7 +2146,7 @@ pub fn capture_with_trigger(
         elapsed_ms = capture_started_at.elapsed().as_secs_f64() * 1_000.0,
         "Kingst capture completed"
     );
-    if sample_count > 0 && samples_read < sample_count {
+    if settings.mode == CaptureMode::Buffer && sample_count > 0 && samples_read < sample_count {
         // Running out of sample memory is the documented reason, and it looks
         // identical to a stalled device from the outside.
         tracing::warn!(
@@ -2229,6 +2206,29 @@ impl StreamLayout {
     /// Bytes one full round over the enabled channels occupies.
     fn block_bytes(&self) -> usize {
         self.channel_masks.len() * self.entity_size
+    }
+
+    fn wire_bytes_per_second(&self, sample_rate_hz: u64) -> u64 {
+        sample_rate_hz.saturating_mul(self.block_bytes() as u64) / Self::SAMPLES_PER_BLOCK as u64
+    }
+
+    fn queue_depth(&self, sample_rate_hz: u64, chunk_bytes: usize) -> usize {
+        let target = self
+            .wire_bytes_per_second(sample_rate_hz)
+            .saturating_mul(STREAM_QUEUE_TARGET.as_millis() as u64);
+        target.div_ceil(1000 * chunk_bytes as u64).clamp(
+            bulk_in_pool::DEFAULT_POOL_DEPTH as u64,
+            STREAM_QUEUE_DEPTH_MAX as u64,
+        ) as usize
+    }
+
+    fn stall_timeout(&self, sample_rate_hz: u64, chunk_bytes: usize) -> Duration {
+        let bytes_per_second = self.wire_bytes_per_second(sample_rate_hz).max(1);
+        let fill_time = Duration::from_secs((chunk_bytes as u64).div_ceil(bytes_per_second));
+        fill_time.clamp(
+            bulk_in_pool::DEFAULT_TRANSFER_TIMEOUT * 4,
+            Duration::from_secs(10),
+        )
     }
 }
 
@@ -2980,6 +2980,52 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn bounded_stream_reuses_its_storage_when_the_last_chunk_crosses_the_budget() {
+        let mut blocks = SampleBlocks::for_stream(8, 1024);
+        let original = blocks.open.as_ptr();
+        let chunk = vec![1; SAMPLE_BLOCK - 16];
+        blocks.extend(&chunk);
+        blocks.extend(&chunk);
+        blocks.extend(&[2; 1024]);
+        let samples = blocks.into_vec();
+        assert_eq!(samples.as_ptr(), original);
+        assert_eq!(samples.len(), 2 * chunk.len() + 1024);
+        assert_eq!(samples.last(), Some(&2));
+    }
+
+    #[test]
+    fn stream_falls_back_to_blocks_when_the_budget_cannot_be_reserved() {
+        let mut blocks = SampleBlocks::for_stream(u64::MAX, 1024);
+        assert_eq!(blocks.open.capacity(), SAMPLE_BLOCK);
+        assert_eq!(blocks.extend(&[2, 3]), &[2, 3]);
+    }
+
+    #[test]
+    fn stream_queue_covers_host_jitter_without_unbounded_usb_allocations() {
+        let model = &MODELS[lookup_model(0x08, 0x10).unwrap()];
+        let full = StreamLayout::for_model(model, &(0..16).collect::<Vec<_>>());
+        let chunk = pxview_capture_transfer_size(20_000_000, 16, false).unwrap();
+        assert_eq!(full.wire_bytes_per_second(20_000_000), 40_000_000);
+        assert_eq!(full.queue_depth(20_000_000, chunk), 22);
+        assert_eq!(full.stall_timeout(20_000_000, chunk), Duration::from_secs(2));
+
+        let fast = StreamLayout::for_model(model, &[0, 1, 8]);
+        let chunk = pxview_capture_transfer_size(100_000_000, 3, false).unwrap();
+        assert_eq!(fast.queue_depth(100_000_000, chunk), STREAM_QUEUE_DEPTH_MAX);
+
+        let slow = StreamLayout::for_model(model, &[8]);
+        assert_eq!(
+            slow.queue_depth(20_000, STREAM_CHUNK_MIN),
+            bulk_in_pool::DEFAULT_POOL_DEPTH
+        );
+        assert_eq!(
+            slow.stall_timeout(20_000, STREAM_CHUNK_MIN),
+            Duration::from_secs(10)
+        );
+    }
+
+    #[test]
     fn expands_stream_entities_into_packed_samples() {
         let model = &MODELS[lookup_model(0x08, 0x00).unwrap()];
         let layout = StreamLayout::for_model(model, &[0, 1, 2, 3]);
@@ -3086,6 +3132,7 @@ mod tests {
             expected.extend_from_slice(chunk);
         }
 
+        assert_eq!(blocks.blocks.len(), 1);
         assert_eq!(blocks.into_vec(), expected);
     }
 

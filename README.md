@@ -225,6 +225,8 @@ $env:SIGPILOT_KINGST_FIRMWARE_DIR = "C:/path/to/kingst-firmware"
 export SIGPILOT_KINGST_FIRMWARE_DIR=/path/to/kingst-firmware
 ```
 
+**LA2016 桌面端 Stream 时长**：每个采样时刻按 16 位（2 字节）存储，少开通道能减少 USB 流量，但同一采样率下不会按比例延长采集。20 MHz 时，1 GiB 约可记录 26.8 秒，4 GiB 约 107 秒；边沿索引和解码结果也占用预算。若波形停在旧位置，先看底部样本数是否仍增长。若 USB 数据流中断，桌面端会停止采集并保留已收到的样本，扩大采集内存不能补回中断的数据。
+
 ## 协议解码：复用生态，也明确边界
 
 SigPilot 使用独立 sidecar 承载协议解码，避免把硬件采集、界面和解码器绑成一个整体。

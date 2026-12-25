@@ -1668,6 +1668,8 @@ impl GraphSession {
             "graph capture opened"
         );
         *self.graph.write() = Some(DigitalGraph::new(metadata)?);
+        *self.viewport.view_animation.lock() = None;
+        *self.viewport.view.lock() = None;
         *self.capture.write() = None;
         *self.sparse_capture.write() = None;
         self.capture_generation.fetch_add(1, Ordering::AcqRel);
@@ -11210,6 +11212,40 @@ mod tests {
         assert_eq!(response.tile.start_sample, 4_000);
         // ceil(4000.75 + 1234.5) - floor(4000.75) = 5236 - 4000.
         assert_eq!(response.tile.sample_count, 1_236);
+    }
+
+    #[test]
+    fn restarting_capture_follows_new_samples_after_a_manual_view_and_glide() {
+        let session = GraphSession::default();
+        let capture = demo_capture(8, 250_000);
+        session.replace_capture(capture.clone()).unwrap();
+        session.set_session_view(0.0, 10_000.0);
+        session.apply_view_intent(&ViewIntent::AnimateTo {
+            start_sample: 50_000.0,
+            samples: 20_000.0,
+            duration_ms: 5_000.0,
+        });
+        session.begin_capture(capture.metadata).unwrap();
+        session.append_samples(&capture.samples[..50_000]).unwrap();
+        let limits = ViewLimits {
+            live: true,
+            maximum_samples: None,
+            sample_rate_hz: 100_000.0,
+        };
+        assert_eq!(
+            session.set_view_limits(limits),
+            SessionView::new(0.0, 50_000.0)
+        );
+        session
+            .append_samples(&capture.samples[50_000..200_000])
+            .unwrap();
+        assert_eq!(
+            session.session_view(),
+            SessionView::new(100_000.0, 100_000.0)
+        );
+        let manual = session.set_session_view(5_000.0, 10_000.0);
+        session.append_samples(&capture.samples[200_000..]).unwrap();
+        assert_eq!(session.session_view(), manual);
     }
 
     #[test]

@@ -174,6 +174,7 @@ mod device_inventory_tests {
 struct CaptureSummary {
     metadata: CaptureMetadata,
     bytes: usize,
+    stream_interrupted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     protocol_trigger: Option<ProtocolTriggerReport>,
 }
@@ -193,6 +194,7 @@ fn sparse_capture_summary(capture: &SparseCaptureData) -> CaptureSummary {
     CaptureSummary {
         metadata: capture.metadata.clone(),
         bytes,
+        stream_interrupted: false,
         protocol_trigger: None,
     }
 }
@@ -931,7 +933,9 @@ async fn start_capture(
             ));
         };
         let diagnostics_app = publisher.clone();
+        let mut stream_interrupted = false;
         let mut diagnostics = |event: DiagnosticEvent| {
+            stream_interrupted |= event.phase == sigpilot_core::kingst_la2016::STREAM_STALLED_PHASE;
             diagnostics_app.send(UiMessage::Diagnostic(event));
         };
         let graph_error = Arc::new(Mutex::new(None::<String>));
@@ -1029,6 +1033,7 @@ async fn start_capture(
                         .unwrap_or(usize::MAX)
                         .saturating_mul(usize::from(metadata.unitsize)),
                     metadata,
+                    stream_interrupted: false,
                     protocol_trigger: None,
                 };
                 update_app.send(UiMessage::Updated(CaptureUpdatedEvent {
@@ -1191,10 +1196,18 @@ async fn start_capture(
                         &graph, capture, buffer_limit.load(Ordering::Acquire),
                     )?;
                     tracing::info!(target: "sigpilot::capture", ?report, "protocol trigger capture finished");
-                    CaptureSummary { metadata, bytes, protocol_trigger: Some(report) }
+                    CaptureSummary {
+                        metadata,
+                        bytes,
+                        stream_interrupted,
+                        protocol_trigger: Some(report),
+                    }
                 } else {
                     let summary = CaptureSummary {
-                        metadata: capture.metadata.clone(), bytes: capture.samples.len(), protocol_trigger: None,
+                        metadata: capture.metadata.clone(),
+                        bytes: capture.samples.len(),
+                        stream_interrupted,
+                        protocol_trigger: None,
                     };
                     graph.finish_capture(capture).map_err(to_string)?;
                     summary
@@ -1282,6 +1295,7 @@ fn open_capture(
                 let summary = CaptureSummary {
                     metadata: capture.metadata.clone(),
                     bytes: capture.samples.len(),
+                    stream_interrupted: false,
                     protocol_trigger: None,
                 };
                 state
@@ -1338,6 +1352,7 @@ fn open_capture(
     let summary = CaptureSummary {
         metadata: capture.metadata.clone(),
         bytes: capture.samples.len(),
+        stream_interrupted: false,
         protocol_trigger: None,
     };
     state
@@ -1520,7 +1535,12 @@ async fn trim_capture(
             .trim_capture(&session_id, start, end)
             .map_err(to_string)?;
         events.publish(serde_json::json!({"kind":"capture_changed","session_id":session_id}));
-        Ok(CaptureSummary { metadata, bytes, protocol_trigger: None })
+        Ok(CaptureSummary {
+            metadata,
+            bytes,
+            stream_interrupted: false,
+            protocol_trigger: None,
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2561,11 +2581,7 @@ fn set_graph_view_limits(
     state: State<'_, AppState>,
 ) -> CommandResult<SessionView> {
     let session = state.existing_session(&session_id)?;
-    session.set_view_limits(limits);
-    // Re-normalize the current viewport against the new limits so a capture that
-    // grew or a mode that changed cannot leave a stale view in place.
-    let current = session.session_view();
-    Ok(session.set_session_view(current.start_sample, current.samples))
+    Ok(session.set_view_limits(limits))
 }
 
 #[tauri::command]

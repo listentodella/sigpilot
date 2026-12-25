@@ -162,6 +162,7 @@ export interface CaptureMetadata {
 export interface CaptureSummary {
   metadata: CaptureMetadata;
   bytes: number;
+  stream_interrupted?: boolean;
   protocol_trigger?: {
     status: "matched" | "timed_out" | "stopped_without_match" | "buffer_limit" | "incomplete";
     trigger_sample: number | null;

@@ -4,6 +4,7 @@
   "captureBeforeRange": "Capture data before adding a range measurement",
   "captureBeforeSingleMarker": "Capture data before adding a single marker",
   "captureComplete": "Capture complete",
+  "captureStreamInterrupted": "USB stream interrupted. Capture stopped.",
   "captureStoppedEmpty": "Capture stopped before receiving any samples",
   "captureOpened": "Capture opened",
   "captureOpenedWithAnalyzers_one": "Capture opened - {{count}} analyzer restored",

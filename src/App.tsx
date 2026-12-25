@@ -1053,6 +1053,15 @@ function tileForVisibleChannels(tile: WaveformTile | null, channelIndexes: numbe
   };
 }
 
+function captureCompletionMessage(summary: CaptureSummary): string {
+  if (summary.stream_interrupted) return i18n.t("status:captureStreamInterrupted");
+  const report = summary.protocol_trigger;
+  if (!report) return i18n.t("status:captureComplete");
+  return i18n.t(`analyzers:protocolTriggerResult.${report.status}`) +
+    (report.trigger_sample !== null && !report.pre_trigger_complete
+      ? ` ${i18n.t("analyzers:protocolTriggerShortPre")}` : "");
+}
+
 function summaryWithLabels(summary: CaptureSummary, labels: string[]): CaptureSummary {
   return {
     ...summary,
@@ -3096,7 +3105,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
               decodeProgress: 0,
               highlightedFrameIndex: null,
             })),
-            message: statusT("captureComplete"),
+            message: captureCompletionMessage(event.payload),
           };
         });
       }).catch(() => () => {}),
@@ -4516,11 +4525,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
             decodeProgress: 0,
             highlightedFrameIndex: null,
           })),
-          message: next.protocol_trigger
-            ? i18n.t(`analyzers:protocolTriggerResult.${next.protocol_trigger.status}`) +
-              (next.protocol_trigger.trigger_sample !== null && !next.protocol_trigger.pre_trigger_complete
-                ? ` ${i18n.t("analyzers:protocolTriggerShortPre")}` : "")
-            : statusT("captureComplete"),
+          message: captureCompletionMessage(next),
         };
       });
     } catch (error) {
