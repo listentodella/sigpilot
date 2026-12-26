@@ -1096,7 +1096,7 @@ function syncSessionWithEffectiveCaptureMetadata(session: UiSession, summary: Ca
   };
 }
 
-function clearRemoteCapture(session: UiSession, message: string): UiSession {
+function clearCapture(session: UiSession, message: string): UiSession {
   return { ...session, busy: false, summary: null, tile: null, progress: null, memoryUsage: null, workbenchSnapshot: null, message };
 }
 
@@ -2590,7 +2590,7 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
           setSessions((current) => {
             const sessions = current.filter((session) => !removed.has(session.id)).map((session) => {
               const message = stopped.get(session.id);
-              return message === undefined ? session : clearRemoteCapture(session, message);
+              return message === undefined ? session : clearCapture(session, message);
             });
             for (const record of visible) {
               const index = sessions.findIndex((session) => session.id === record.id);
@@ -4530,9 +4530,10 @@ export default function App({ remote, remoteOnline = true, onRemoteLogout }: {
       });
     } catch (error) {
       pendingCaptureUiRef.current.delete(session.id);
-      const message = error instanceof RemoteCaptureCancelled ? statusT("captureStoppedEmpty") : String(error);
-      updateSession(session.id, (current) => sessionRemote && !sessionRemote.owns(session.id)
-        ? clearRemoteCapture(current, message) : { ...current, message });
+      const stoppedEmpty = error === "capture_stopped_empty" || error instanceof RemoteCaptureCancelled;
+      const message = stoppedEmpty ? statusT("captureStoppedEmpty") : String(error);
+      updateSession(session.id, (current) => stoppedEmpty || (sessionRemote && !sessionRemote.owns(session.id))
+        ? clearCapture(current, message) : { ...current, message });
     } finally {
       updateSession(session.id, (current) => ({ ...current, busy: false }));
       if (captureSessionRef.current === session.id) {

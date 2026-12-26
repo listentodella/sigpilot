@@ -18,14 +18,14 @@ use crate::{
         build_pxview_pwm0_register_script, capture_profile_from_settings,
         decode_cross_data_to_physical_channels, pxview_capture_transfer_size,
         pxview_cross_raw_byte_count, pxview_trigger_position, resolve_enabled_channels,
-        sample_count_from_settings, unitsize_for_channel_count,
+        sample_count_from_settings, supported_samplerates, unitsize_for_channel_count,
     },
     device::{DeviceDescriptor as DriverDescriptor, DeviceDriver, DriverIsolation},
     error::{CoreError, Result},
     models::{
         Bitstreams, CaptureData, CaptureMetadata, CaptureMode, CaptureProgress, CaptureSettings,
         CaptureTriggerMetadata, DeviceInfo, DeviceKind, DiagnosticEvent, DiagnosticLevel,
-        HardwareCaptureCapabilities, PwmConfiguration, PwmSettings,
+        ExternalTriggerMode, HardwareCaptureCapabilities, PwmConfiguration, PwmSettings,
     },
     protocol,
     pxview_profile::{
@@ -37,6 +37,10 @@ use crate::{
 };
 
 const TRIGGER_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const STREAM_DMA_PAGE_BYTES: u64 = 4096;
+const STREAM_TARGET_READ_MS: u64 = 20;
+const STREAM_MAX_PAGE_MS: u64 = 100;
+const STREAM_READY_SAMPLES: u64 = 128;
 const USB_ACCESS_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_millis(50),
     Duration::from_millis(150),
@@ -599,10 +603,19 @@ impl RusbBackend {
         let unitsize = unitsize_for_channel_count(channel_count)?;
         let requested_sample_count = sample_count_from_settings(&effective_settings, unitsize)?;
         let sample_count = align_cross_sample_count(requested_sample_count)?;
-        let target_raw_bytes = pxview_cross_raw_byte_count(sample_count, enabled_channel_count)?;
+        let factor = stream_decimation(&effective_settings, enabled_channel_count);
+        let wire_settings = CaptureSettings {
+            sample_rate_hz: effective_settings.sample_rate_hz * factor as u64,
+            ..effective_settings.clone()
+        };
+        let target_raw_bytes = pxview_cross_raw_byte_count(sample_count, enabled_channel_count)?
+            .checked_mul(factor as u64)
+            .ok_or(CoreError::InvalidCaptureDuration)?;
         let target_decoded_bytes = sample_count
             .checked_mul(u64::from(unitsize))
             .ok_or(CoreError::InvalidCaptureDuration)?;
+        let target_decoded_len =
+            usize::try_from(target_decoded_bytes).map_err(|_| CoreError::InvalidCaptureDuration)?;
         let captured_at = Utc::now();
         let stream_metadata = CaptureMetadata {
             version: 1,
@@ -618,11 +631,7 @@ impl RusbBackend {
                 .collect(),
             trigger: None,
         };
-        let transfer_size = pxview_capture_transfer_size(
-            effective_settings.sample_rate_hz,
-            enabled_channel_count,
-            superspeed,
-        )?;
+        let transfer_size = capture_transfer_size(&wire_settings, enabled_channel_count, superspeed)?;
         // Logged after the transfer size is resolved so the one line that opens
         // the capture carries every number a maintainer needs to explain a short
         // one: rate, geometry, sample count, and the read size itself.
@@ -631,6 +640,8 @@ impl RusbBackend {
             device_id = settings.device_id.as_str(),
             mode = format!("{:?}", effective_settings.mode),
             sample_rate_hz = effective_settings.sample_rate_hz,
+            wire_rate_hz = wire_settings.sample_rate_hz,
+            factor,
             channels = channel_count,
             enabled_channels = enabled_channels.len(),
             sample_count,
@@ -663,7 +674,17 @@ impl RusbBackend {
                 effective_settings.glitch_filter_enabled
             ),
         );
-        trace_stream_budget(&effective_settings, enabled_channel_count, speed, sink);
+        if factor > 1 {
+            trace(
+                sink,
+                "stream",
+                format!(
+                    "low-rate stream: {} Hz on device, keeping every {factor} samples for {} Hz output",
+                    wire_settings.sample_rate_hz, effective_settings.sample_rate_hz
+                ),
+            );
+        }
+        trace_stream_budget(&wire_settings, enabled_channel_count, speed, sink);
         let mut capture_profile =
             capture_profile_from_settings(&effective_settings, channel_count)?;
         capture_profile.trigger_pos = pxview_trigger_position(
@@ -685,7 +706,7 @@ impl RusbBackend {
             target_raw_bytes,
             channel_count,
             &enabled_channels,
-            effective_settings.sample_rate_hz,
+            wire_settings.sample_rate_hz,
             capture_profile,
         )?;
 
@@ -723,7 +744,8 @@ impl RusbBackend {
         let mut trigger_gate = TriggerStatusGate::new(trigger_status_baseline);
         Self::write_register_with_trace(&mut handle, start_write.addr, start_write.value, sink)?;
         let mut hardware_trigger = None;
-        if let Some(status) = Self::trace_control_status(&mut handle, sink, "after start", true) {
+        let initial_status = Self::trace_control_status(&mut handle, sink, "after start", true);
+        if let Some(status) = initial_status {
             publish_trigger_status(
                 &effective_settings,
                 status,
@@ -732,6 +754,17 @@ impl RusbBackend {
                 on_trigger,
                 sink,
             );
+        }
+        if free_running_stream(&effective_settings)
+            && initial_status.is_none_or(|status| status.trig_out_validset == 0)
+        {
+            let wait = Duration::from_micros(
+                (STREAM_READY_SAMPLES * 1_000_000)
+                    .div_ceil(wire_settings.sample_rate_hz.max(1))
+                    .clamp(1_000, 64_000),
+            );
+            sleep_with_capture_cancellation(wait, &cancel, &mut handle)?;
+            Self::trace_control_status(&mut handle, sink, "stream ready", true);
         }
         let data_endpoint = if matches!(effective_settings.mode, CaptureMode::Buffer) {
             if effective_settings.trigger_enabled {
@@ -820,10 +853,6 @@ impl RusbBackend {
             protocol::BULK_EP_DATA_IN
         };
 
-        let target_raw_len =
-            usize::try_from(target_raw_bytes).map_err(|_| CoreError::InvalidCaptureDuration)?;
-        let target_decoded_len =
-            usize::try_from(target_decoded_bytes).map_err(|_| CoreError::InvalidCaptureDuration)?;
         let initial_capacity = target_decoded_len
             .min(8 * 1024 * 1024)
             .saturating_add(transfer_size);
@@ -833,16 +862,19 @@ impl RusbBackend {
         let mut raw = Vec::with_capacity(if decode_cross { 0 } else { initial_capacity });
         let mut decoded_samples = Vec::with_capacity(initial_capacity.min(target_decoded_len));
         let mut published_raw_len = 0usize;
-        let mut pending_cross = Vec::with_capacity(if decode_cross {
-            usize::from(enabled_channel_count) * 8 + transfer_size
-        } else {
-            0
-        });
-        let mut bytes_read = 0usize;
+        let mut cross = CrossStream {
+            factor,
+            pending: Vec::with_capacity(if decode_cross {
+                usize::from(enabled_channel_count) * 8 * factor + transfer_size
+            } else {
+                0
+            }),
+        };
+        let mut bytes_read = 0u64;
         let mut buffer = vec![0u8; transfer_size];
         let read_poll_timeout = capture_read_poll_timeout();
         let stall_timeout =
-            capture_stall_timeout(&effective_settings, enabled_channel_count, transfer_size);
+            capture_stall_timeout(&wire_settings, enabled_channel_count, transfer_size);
         let mut idle_poll_count = 0u32;
         let mut last_data_at = Instant::now();
         let mut last_bulk_trace = Instant::now()
@@ -861,7 +893,7 @@ impl RusbBackend {
                     .unwrap_or_else(|| "disabled while waiting for trigger".to_string())
             ),
         );
-        while bytes_read < target_raw_len {
+        while bytes_read < target_raw_bytes {
             if cancel.load(Ordering::Acquire) {
                 cancelled = true;
                 break;
@@ -871,14 +903,13 @@ impl RusbBackend {
                     if read == 0 {
                         idle_poll_count = idle_poll_count.saturating_add(1);
                     } else {
-                        let accepted = read.min(target_raw_len.saturating_sub(bytes_read));
-                        bytes_read = bytes_read.saturating_add(accepted);
+                        let accepted = (read as u64).min(target_raw_bytes - bytes_read) as usize;
+                        bytes_read += accepted as u64;
                         if decode_cross {
-                            publish_cross_stream_samples(
+                            cross.publish(
                                 &buffer[..accepted],
                                 channel_count,
                                 &enabled_channels,
-                                &mut pending_cross,
                                 &mut decoded_samples,
                                 on_samples,
                                 on_cross_lanes,
@@ -895,7 +926,7 @@ impl RusbBackend {
                         idle_poll_count = 0;
                         last_data_at = Instant::now();
                         if last_bulk_trace.elapsed() >= Duration::from_millis(500)
-                            || bytes_read >= target_raw_len
+                            || bytes_read >= target_raw_bytes
                         {
                             last_bulk_trace = Instant::now();
                             trace(
@@ -903,16 +934,17 @@ impl RusbBackend {
                                 "bulk",
                                 format!(
                                     "read {read} bytes, total {}/{}",
-                                    bytes_read.min(target_raw_len),
-                                    target_raw_bytes
+                                    bytes_read, target_raw_bytes
                                 ),
                             );
                         }
-                        let samples_read = (bytes_read.min(target_raw_len) as u64)
-                            .saturating_mul(8)
-                            / u64::from(enabled_channel_count);
+                        let samples_read = if decode_cross {
+                            decoded_samples.len() as u64 / u64::from(unitsize)
+                        } else {
+                            bytes_read.saturating_mul(8) / u64::from(enabled_channel_count)
+                        };
                         progress(CaptureProgress {
-                            bytes_read: bytes_read.min(target_raw_len) as u64,
+                            bytes_read,
                             bytes_expected: target_raw_bytes,
                             samples_read: samples_read.min(sample_count),
                             // Report the bytes actually held, not the Vec's
@@ -1019,7 +1051,11 @@ impl RusbBackend {
                             sink,
                         );
                     }
-                } else if idle_poll_count % 20 == 0 {
+                } else if idle_poll_count % 20 == 0
+                    || (bytes_read == 0
+                        && idle_poll_count == 1
+                        && free_running_stream(&effective_settings))
+                {
                     Self::trace_control_status(
                         &mut handle,
                         sink,
@@ -1049,12 +1085,12 @@ impl RusbBackend {
             protocol::REG_STREAM_START,
             protocol::STREAM_STOP_FLAGS,
         );
-        if cancelled && bytes_read == 0 {
+        if cancelled && (bytes_read == 0 || (decode_cross && decoded_samples.is_empty())) {
             tracing::info!(
                 target: "sigpilot::capture",
                 device_id = settings.device_id.as_str(),
                 elapsed_ms = capture_started_at.elapsed().as_secs_f64() * 1_000.0,
-                "PXLogic capture cancelled before any data arrived"
+                "PXLogic capture cancelled before any complete samples arrived"
             );
             return Err(CoreError::Cancelled);
         }
@@ -1065,7 +1101,7 @@ impl RusbBackend {
                 format!(
                     "decoded {} raw bytes incrementally ({} byte tail discarded)",
                     bytes_read,
-                    pending_cross.len()
+                    cross.pending.len()
                 ),
             );
             decoded_samples
@@ -1082,7 +1118,7 @@ impl RusbBackend {
         let captured_sample_count = if decode_cross {
             samples.len() as u64 / u64::from(unitsize)
         } else {
-            (bytes_read as u64)
+            bytes_read
                 .saturating_mul(8)
                 .checked_div(u64::from(enabled_channel_count))
                 .unwrap_or(0)
@@ -1708,34 +1744,61 @@ fn publish_aligned_stream_samples(
     Ok(())
 }
 
-fn publish_cross_stream_samples(
-    input: &[u8],
-    output_channel_count: u8,
-    enabled_channels: &[u8],
-    pending: &mut Vec<u8>,
-    decoded_samples: &mut Vec<u8>,
-    on_samples: &mut dyn FnMut(&[u8]),
-    on_cross_lanes: &mut dyn FnMut(&[u8], &[u8]),
-) -> Result<()> {
-    let stripe_bytes = enabled_channels.len() * 8;
-    pending.extend_from_slice(input);
-    let aligned_end = pending.len() / stripe_bytes * stripe_bytes;
-    if aligned_end == 0 {
-        return Ok(());
-    }
+struct CrossStream {
+    factor: usize,
+    pending: Vec<u8>,
+}
 
-    let aligned = &pending[..aligned_end];
-    on_cross_lanes(enabled_channels, aligned);
-    let decoded = decode_cross_data_to_physical_channels(
-        output_channel_count,
-        enabled_channels,
-        aligned,
-        false,
-    )?;
-    on_samples(&decoded);
-    decoded_samples.extend_from_slice(&decoded);
-    pending.drain(..aligned_end);
-    Ok(())
+impl CrossStream {
+    fn publish(
+        &mut self,
+        input: &[u8],
+        output_channel_count: u8,
+        enabled_channels: &[u8],
+        decoded_samples: &mut Vec<u8>,
+        on_samples: &mut dyn FnMut(&[u8]),
+        on_cross_lanes: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<()> {
+        let stripe_bytes = enabled_channels.len() * 8;
+        self.pending.extend_from_slice(input);
+        let group_bytes = stripe_bytes * self.factor;
+        let aligned_end = self.pending.len() / group_bytes * group_bytes;
+        if aligned_end == 0 {
+            return Ok(());
+        }
+
+        if self.factor > 1 {
+            decimate_cross_stripes(&mut self.pending[..aligned_end], stripe_bytes, self.factor);
+        }
+        let aligned = &self.pending[..aligned_end / self.factor];
+        on_cross_lanes(enabled_channels, aligned);
+        let decoded = decode_cross_data_to_physical_channels(
+            output_channel_count,
+            enabled_channels,
+            aligned,
+            false,
+        )?;
+        on_samples(&decoded);
+        decoded_samples.extend_from_slice(&decoded);
+        self.pending.drain(..aligned_end);
+        Ok(())
+    }
+}
+
+fn decimate_cross_stripes(data: &mut [u8], stripe_bytes: usize, factor: usize) {
+    for offset in (0..data.len()).step_by(stripe_bytes * factor) {
+        for lane in (0..stripe_bytes).step_by(8) {
+            let mut word = 0u64;
+            for output_bit in 0..64 {
+                let source = output_bit * factor;
+                let index = offset + (source / 64) * stripe_bytes + lane + (source % 64) / 8;
+                let bit = (data[index] >> (source % 8)) & 1;
+                word |= u64::from(bit) << output_bit;
+            }
+            let dest = offset / factor + lane;
+            data[dest..dest + 8].copy_from_slice(&word.to_le_bytes());
+        }
+    }
 }
 
 fn buffer_samples_settle_duration(sample_count: u64, sample_rate_hz: u64) -> Duration {
@@ -1773,6 +1836,46 @@ fn sleep_with_capture_cancellation(
 
 fn capture_read_poll_timeout() -> Duration {
     Duration::from_millis(250)
+}
+
+fn free_running_stream(settings: &CaptureSettings) -> bool {
+    settings.mode == CaptureMode::Stream
+        && settings.decode_cross
+        && !settings.trigger_enabled
+        && !settings.trigger_out_enabled
+        && settings.external_trigger_mode == ExternalTriggerMode::Close
+}
+
+fn stream_decimation(settings: &CaptureSettings, channels: u8) -> usize {
+    let rate = settings.sample_rate_hz;
+    if !free_running_stream(settings) || !supported_samplerates().contains(&rate) {
+        return 1;
+    }
+    let min_bit_rate = (STREAM_DMA_PAGE_BYTES * 8 * 1_000).div_ceil(STREAM_MAX_PAGE_MS);
+    supported_samplerates()
+        .iter()
+        .copied()
+        .find(|wire_rate| wire_rate % rate == 0 && wire_rate * u64::from(channels) >= min_bit_rate)
+        .map_or(1, |wire_rate| (wire_rate / rate) as usize)
+}
+
+fn capture_transfer_size(
+    settings: &CaptureSettings,
+    channels: u8,
+    superspeed: bool,
+) -> Result<usize> {
+    let rate = settings.sample_rate_hz;
+    let size = pxview_capture_transfer_size(rate, channels, superspeed)?;
+    if !free_running_stream(settings) {
+        return Ok(size);
+    }
+    let target = rate
+        .saturating_mul(u64::from(channels))
+        .saturating_mul(STREAM_TARGET_READ_MS)
+        .div_ceil(8 * 1_000);
+    Ok(target
+        .clamp(1, size as u64)
+        .next_multiple_of(STREAM_DMA_PAGE_BYTES) as usize)
 }
 
 fn capture_stall_timeout(
@@ -2410,7 +2513,10 @@ mod tests {
                 false,
             )
             .unwrap();
-            let mut pending = Vec::new();
+            let mut cross = CrossStream {
+                factor: 1,
+                pending: Vec::new(),
+            };
             let mut decoded = Vec::new();
             let mut published = Vec::new();
             let mut packed = Vec::new();
@@ -2418,20 +2524,20 @@ mod tests {
             let mut packed_sink = |_: &[u8], chunk: &[u8]| packed.extend_from_slice(chunk);
 
             for chunk in raw.chunks(73) {
-                publish_cross_stream_samples(
-                    chunk,
-                    channel_count,
-                    &enabled_channels,
-                    &mut pending,
-                    &mut decoded,
-                    &mut sink,
-                    &mut packed_sink,
-                )
-                .unwrap();
-                assert!(pending.len() < stripe_bytes);
+                cross
+                    .publish(
+                        chunk,
+                        channel_count,
+                        &enabled_channels,
+                        &mut decoded,
+                        &mut sink,
+                        &mut packed_sink,
+                    )
+                    .unwrap();
+                assert!(cross.pending.len() < stripe_bytes);
             }
 
-            assert!(pending.is_empty());
+            assert!(cross.pending.is_empty());
             assert_eq!(decoded, expected);
             assert_eq!(published, expected);
             assert_eq!(packed, raw);
@@ -2439,14 +2545,134 @@ mod tests {
     }
 
     #[test]
-    fn low_rate_stream_waits_for_a_full_pxview_transfer() {
+    fn decimation_preserves_sparse_lanes_and_phase_across_usb_reads() {
+        let channels = [0, 11, 31];
+        for factor in [3, 5, 10, 200] {
+            let group = channels.len() * 8 * factor;
+            let end = group * 5;
+            let raw = (0..end + group - 1)
+                .map(|index| (index.wrapping_mul(137) ^ (index >> 5)) as u8)
+                .collect::<Vec<_>>();
+            let full =
+                decode_cross_data_to_physical_channels(32, &channels, &raw[..end], false).unwrap();
+            let expected: Vec<u8> = full
+                .chunks_exact(4)
+                .step_by(factor)
+                .flatten()
+                .copied()
+                .collect();
+            for fragment in [73, 4096, raw.len()] {
+                let mut cross = CrossStream {
+                    factor,
+                    pending: Vec::new(),
+                };
+                let mut decoded = Vec::new();
+                let mut published = Vec::new();
+                let mut packed = Vec::new();
+                for chunk in raw.chunks(fragment) {
+                    cross
+                        .publish(
+                            chunk,
+                            32,
+                            &channels,
+                            &mut decoded,
+                            &mut |samples| published.extend_from_slice(samples),
+                            &mut |lanes, data| {
+                                assert_eq!(lanes, channels);
+                                packed.extend_from_slice(data);
+                            },
+                        )
+                        .unwrap();
+                    assert!(cross.pending.len() < group);
+                }
+                assert_eq!(cross.pending, raw[end..]);
+                assert_eq!(decoded, expected);
+                assert_eq!(published, expected);
+                assert_eq!(
+                    decode_cross_data_to_physical_channels(32, &channels, &packed, false).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn low_rate_stream_uses_supported_multiples_and_bounded_reads() {
+        for &rate in supported_samplerates() {
+            for channels in 1..=32 {
+                let mut settings = CaptureSettings {
+                    sample_rate_hz: rate,
+                    channel_count: channels,
+                    ..CaptureSettings::default()
+                };
+                let factor = stream_decimation(&settings, channels);
+                settings.sample_rate_hz *= factor as u64;
+                assert!(supported_samplerates().contains(&settings.sample_rate_hz));
+                if rate >= 400_000 {
+                    assert_eq!(factor, 1);
+                }
+                let size = capture_transfer_size(&settings, channels, false).unwrap();
+                let old_size = pxview_capture_transfer_size(rate, channels, false).unwrap();
+                assert!((4096..=old_size).contains(&size));
+                assert_eq!(size % 4096, 0);
+                let bits_per_second = settings.sample_rate_hz * u64::from(channels);
+                assert!(size as u64 * 8 * 1_000 <= bits_per_second * STREAM_MAX_PAGE_MS);
+            }
+        }
+        let slow = CaptureSettings {
+            sample_rate_hz: 2_000,
+            ..CaptureSettings::default()
+        };
+        assert_eq!(stream_decimation(&slow, 1), 200);
+        assert_eq!(stream_decimation(&slow, 32), 10);
+    }
+
+    #[test]
+    fn timing_sensitive_and_raw_captures_keep_the_native_rate_and_transfer() {
+        let slow = CaptureSettings {
+            sample_rate_hz: 2_000,
+            ..CaptureSettings::default()
+        };
+        for settings in [
+            CaptureSettings {
+                trigger_enabled: true,
+                ..slow.clone()
+            },
+            CaptureSettings {
+                trigger_out_enabled: true,
+                ..slow.clone()
+            },
+            CaptureSettings {
+                external_trigger_mode: ExternalTriggerMode::Rising,
+                ..slow.clone()
+            },
+            CaptureSettings {
+                mode: CaptureMode::Buffer,
+                ..slow.clone()
+            },
+            CaptureSettings {
+                decode_cross: false,
+                ..slow
+            },
+        ] {
+            assert_eq!(stream_decimation(&settings, 32), 1);
+            assert_eq!(
+                capture_transfer_size(&settings, 32, false).unwrap(),
+                128 * 1024
+            );
+        }
+    }
+
+    #[test]
+    fn low_rate_raw_stream_waits_for_a_full_pxview_transfer() {
         let settings = CaptureSettings {
             sample_rate_hz: 2_000,
             channel_count: 32,
             mode: CaptureMode::Stream,
+            decode_cross: false,
             ..CaptureSettings::default()
         };
-        let transfer_size = pxview_capture_transfer_size(2_000, 32, false).unwrap();
+        let transfer_size = capture_transfer_size(&settings, 32, false).unwrap();
         assert_eq!(transfer_size, 128 * 1024);
         let timeout = capture_stall_timeout(&settings, 32, transfer_size).unwrap();
         assert!(timeout >= Duration::from_secs(37));

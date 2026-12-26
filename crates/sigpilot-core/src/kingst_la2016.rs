@@ -696,7 +696,8 @@ const DEFAULT_THRESHOLD_VOLTS: f64 = 3.3;
 /// Bulk read size. The reference uses 512 KiB with an 8-deep transfer pool;
 /// a single synchronous reader is enough here.
 const BULK_CHUNK: usize = 512 * 1024;
-const STREAM_CHUNK_MIN: usize = 32 * 1024;
+const STREAM_PACKET_BYTES: usize = 512;
+const STREAM_TARGET_READ_MS: u64 = 20;
 const STREAM_QUEUE_TARGET: Duration = Duration::from_millis(250);
 const STREAM_QUEUE_DEPTH_MAX: usize = 24;
 pub const STREAM_STALLED_PHASE: &str = "kingst-stream-stalled";
@@ -1609,15 +1610,13 @@ impl SampleBlocks {
 
 fn capture_streaming(
     handle: &rusb::DeviceHandle<rusb::Context>,
-    model: &KingstModel,
-    enabled_channels: &[u8],
+    stream: &StreamLayout,
     settings: &CaptureSettings,
     cancel: &AtomicBool,
     on_samples: &mut dyn FnMut(&[u8]),
     progress: &mut dyn FnMut(CaptureProgress),
     diagnostics: &mut dyn FnMut(DiagnosticEvent),
 ) -> Result<(Vec<u8>, u64)> {
-    let stream = StreamLayout::for_model(model, enabled_channels);
     let unit_size = stream.entity_size as u64;
 
     // USB 2.0 high speed carries roughly 40 MB/s, and the reference warns above
@@ -1645,33 +1644,19 @@ fn capture_streaming(
         });
     }
 
-    // Size each read the way the PXLogic backend does — about ten milliseconds
-    // of data per enabled channel, rounded up to a page, capped by what USB 2.0
-    // carries in the same ten milliseconds. A fixed size cannot be right for
-    // every rate: 32 KiB fills in 1.6 ms at 20 MHz across 8 channels and in
-    // 131 ms at 2 MHz. Too small and the per-read overhead eats the slack that
-    // keeps the device's FIFO from overflowing; too large and the read outlives
-    // the poll interval. Only the enabled channels are transmitted in stream
-    // mode, so those are what the size is computed from.
-    let stream_chunk = pxview_capture_transfer_size(
-        settings.sample_rate_hz,
-        stream.channel_masks.len() as u8,
-        false,
-    )
-    .unwrap_or(STREAM_CHUNK_MIN)
-    .max(STREAM_CHUNK_MIN);
+    let stream_chunk = stream.transfer_size(settings.sample_rate_hz)?;
     let depth = stream.queue_depth(settings.sample_rate_hz, stream_chunk);
     let stall_timeout = stream.stall_timeout(settings.sample_rate_hz, stream_chunk);
+    let padded = stream.channel_masks.contains(&0);
 
     diagnostics(DiagnosticEvent {
         phase: "kingst-capture".to_string(),
         level: DiagnosticLevel::Info,
         message: format!(
-            "streaming {} channels, {} bytes per block of {} samples, {} KiB per read, {depth} queued reads, until cancelled",
+            "streaming {} wire lanes (padding={padded}), {} bytes per block of {} samples, {stream_chunk} bytes per read, {depth} queued reads, until cancelled",
             stream.channel_masks.len(),
             stream.block_bytes(),
             StreamLayout::SAMPLES_PER_BLOCK,
-            stream_chunk / 1024,
         ),
     });
 
@@ -1729,14 +1714,14 @@ fn capture_streaming(
             let now = Instant::now();
             worst_gap = worst_gap.max(now.duration_since(last_data));
             last_data = now;
-            if raw_preview.len() < 64 {
+            if !padded && raw_preview.len() < 64 {
                 let take = (64 - raw_preview.len()).min(chunk.len());
                 raw_preview.extend_from_slice(&chunk[..take]);
             }
             // Publish only what this chunk added, so the graph grows live
             // instead of the whole capture landing at the end.
             expanded.clear();
-            samples_read += expand_stream_chunk(chunk, &stream, &mut parser, &mut expanded)?;
+            samples_read += expand_stream_chunk(chunk, stream, &mut parser, &mut expanded)?;
             on_samples(blocks.extend(&expanded));
             if rate_window.elapsed() >= Duration::from_secs(1) {
                 let elapsed = rate_window.elapsed();
@@ -1875,6 +1860,9 @@ fn capture_streaming(
         });
     }
 
+    if samples_read == 0 && !stalled && cancel.load(Ordering::Acquire) {
+        return Err(CoreError::Cancelled);
+    }
     Ok((blocks.into_vec(), samples_read))
 }
 
@@ -2017,7 +2005,8 @@ pub fn capture_with_trigger(
     let channel_count = model.channels;
     let enabled_channels =
         resolve_enabled_channels(channel_count, &settings.enabled_channels)?;
-    let trigger_cfg = build_trigger_config(&enabled_channels, model.channels, model.memory_bits, settings)?;
+    let mut trigger_cfg =
+        build_trigger_config(&enabled_channels, model.channels, model.memory_bits, settings)?;
     let sampling_cfg = build_sampling_config(
         model,
         settings.sample_rate_hz,
@@ -2025,6 +2014,12 @@ pub fn capture_with_trigger(
         trigger_cfg.trigger_involved(),
         settings.trigger_position_percent,
     )?;
+    let stream = (settings.mode == CaptureMode::Stream).then(|| {
+        StreamLayout::for_model(model, &enabled_channels, sampling_cfg.effective_rate_hz)
+    });
+    if let Some(layout) = &stream {
+        trigger_cfg.channels = layout.wire_mask;
+    }
 
     // Configuration order follows the reference: threshold, capture mode,
     // trigger (which carries the enabled-channel mask), then the sampling
@@ -2076,8 +2071,8 @@ pub fn capture_with_trigger(
     );
 
     let expected_duration = Duration::from_millis(settings.duration_ms);
-    let (samples, samples_read, trigger_sample_index) = match settings.mode {
-        CaptureMode::Buffer => capture_to_memory(
+    let (samples, samples_read, trigger_sample_index) = match stream {
+        None => capture_to_memory(
             &handle,
             &layout,
             sample_count,
@@ -2088,11 +2083,10 @@ pub fn capture_with_trigger(
             progress,
             diagnostics,
         )?,
-        CaptureMode::Stream => {
+        Some(stream) => {
             let (buf, count) = capture_streaming(
                 &handle,
-                model,
-                &enabled_channels,
+                &stream,
                 settings,
                 cancel,
                 on_samples,
@@ -2179,12 +2173,11 @@ pub fn capture_with_trigger(
 /// for capture-to-memory.
 ///
 /// Each entity is a pin-value word carrying **16 consecutive samples of a single
-/// channel**, least significant bit first. Channels are visited in the order the
-/// caller enabled them, and disabled channels occupy no space at all. Once every
-/// enabled channel has contributed one entity, a block of 16 samples is complete:
+/// channel**, least significant bit first. Once every wire lane has
+/// contributed one entity, a block of 16 samples is complete:
 /// sample `n` is assembled from bit `n` of each channel's entity.
 struct StreamLayout {
-    /// One mask per enabled channel, in streaming order.
+    wire_mask: u32,
     channel_masks: Vec<u32>,
     /// Bytes per entity: 2 for 16-channel models, 4 for 32-channel models.
     entity_size: usize,
@@ -2193,12 +2186,19 @@ struct StreamLayout {
 impl StreamLayout {
     const SAMPLES_PER_BLOCK: usize = 16;
 
-    fn for_model(model: &KingstModel, enabled: &[u8]) -> Self {
-        let mut sorted = enabled.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
+    fn for_model(model: &KingstModel, enabled: &[u8], rate: u64) -> Self {
+        let selected = enabled_channel_mask(enabled);
+        let mut wire_mask = selected;
+        if model.name == "LA2016" && rate <= 1_000_000 && selected.is_power_of_two() {
+            wire_mask |= 1 << (selected.trailing_zeros() ^ 1);
+        }
         Self {
-            channel_masks: sorted.into_iter().map(|channel| 1u32 << channel).collect(),
+            wire_mask,
+            channel_masks: (0..model.channels)
+                .map(|channel| 1u32 << channel)
+                .filter(|mask| wire_mask & mask != 0)
+                .map(|mask| selected & mask)
+                .collect(),
             entity_size: if model.channels > 16 { 4 } else { 2 },
         }
     }
@@ -2212,14 +2212,25 @@ impl StreamLayout {
         sample_rate_hz.saturating_mul(self.block_bytes() as u64) / Self::SAMPLES_PER_BLOCK as u64
     }
 
+    fn transfer_size(&self, sample_rate_hz: u64) -> Result<usize> {
+        let normal =
+            pxview_capture_transfer_size(sample_rate_hz, self.channel_masks.len() as u8, false)?
+                .max(32 * 1024);
+        let target = self
+            .wire_bytes_per_second(sample_rate_hz)
+            .saturating_mul(STREAM_TARGET_READ_MS)
+            .div_ceil(1_000);
+        let bytes = target.clamp(1, normal as u64) as usize;
+        Ok(bytes.next_multiple_of(STREAM_PACKET_BYTES))
+    }
+
     fn queue_depth(&self, sample_rate_hz: u64, chunk_bytes: usize) -> usize {
         let target = self
             .wire_bytes_per_second(sample_rate_hz)
             .saturating_mul(STREAM_QUEUE_TARGET.as_millis() as u64);
-        target.div_ceil(1000 * chunk_bytes as u64).clamp(
-            bulk_in_pool::DEFAULT_POOL_DEPTH as u64,
-            STREAM_QUEUE_DEPTH_MAX as u64,
-        ) as usize
+        target
+            .div_ceil(1000 * chunk_bytes as u64)
+            .clamp(2, STREAM_QUEUE_DEPTH_MAX as u64) as usize
     }
 
     fn stall_timeout(&self, sample_rate_hz: u64, chunk_bytes: usize) -> Duration {
@@ -3004,31 +3015,66 @@ mod tests {
     #[test]
     fn stream_queue_covers_host_jitter_without_unbounded_usb_allocations() {
         let model = &MODELS[lookup_model(0x08, 0x10).unwrap()];
-        let full = StreamLayout::for_model(model, &(0..16).collect::<Vec<_>>());
-        let chunk = pxview_capture_transfer_size(20_000_000, 16, false).unwrap();
+        let full = StreamLayout::for_model(model, &(0..16).collect::<Vec<_>>(), 20_000_000);
+        let chunk = full.transfer_size(20_000_000).unwrap();
+        assert_eq!(chunk, 448 * 1024);
         assert_eq!(full.wire_bytes_per_second(20_000_000), 40_000_000);
         assert_eq!(full.queue_depth(20_000_000, chunk), 22);
         assert_eq!(full.stall_timeout(20_000_000, chunk), Duration::from_secs(2));
 
-        let fast = StreamLayout::for_model(model, &[0, 1, 8]);
-        let chunk = pxview_capture_transfer_size(100_000_000, 3, false).unwrap();
+        let fast = StreamLayout::for_model(model, &[0, 1, 8], 100_000_000);
+        let chunk = fast.transfer_size(100_000_000).unwrap();
         assert_eq!(fast.queue_depth(100_000_000, chunk), STREAM_QUEUE_DEPTH_MAX);
 
-        let slow = StreamLayout::for_model(model, &[8]);
+        let slow = StreamLayout::for_model(model, &[8], 20_000);
+        let chunk = slow.transfer_size(20_000).unwrap();
+        assert_eq!(chunk, 512);
+        assert_eq!(slow.queue_depth(20_000, chunk), 3);
+        assert_eq!(slow.stall_timeout(20_000, chunk), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn low_rate_la2016_keeps_only_the_requested_lane_in_either_wire_position() {
+        let model = la2016_model();
+        for channel in [8, 9] {
+            let layout = StreamLayout::for_model(model, &[channel], 1_000_000);
+            assert_eq!(layout.wire_mask, 0x300);
+            let mut parser = StreamParser::default();
+            let mut samples = Vec::new();
+            for lane in [8, 9] {
+                let word = if lane == channel { 0x8001u16 } else { u16::MAX };
+                expand_stream_chunk(&word.to_le_bytes(), &layout, &mut parser, &mut samples)
+                    .unwrap();
+            }
+            assert_eq!(samples.len(), 32);
+            for (index, sample) in samples.chunks_exact(2).enumerate() {
+                let expected = if index == 0 || index == 15 {
+                    1 << channel
+                } else {
+                    0
+                };
+                assert_eq!(u16::from_le_bytes([sample[0], sample[1]]), expected);
+            }
+        }
+        let other = &MODELS[lookup_model(0x09, 0x00).unwrap()];
         assert_eq!(
-            slow.queue_depth(20_000, STREAM_CHUNK_MIN),
-            bulk_in_pool::DEFAULT_POOL_DEPTH
+            StreamLayout::for_model(other, &[8], 20_000).wire_mask,
+            0x100
         );
         assert_eq!(
-            slow.stall_timeout(20_000, STREAM_CHUNK_MIN),
-            Duration::from_secs(10)
+            StreamLayout::for_model(model, &[8], 2_000_000).wire_mask,
+            0x100
+        );
+        assert_eq!(
+            StreamLayout::for_model(model, &[0, 8], 20_000).wire_mask,
+            0x101
         );
     }
 
     #[test]
     fn expands_stream_entities_into_packed_samples() {
         let model = &MODELS[lookup_model(0x08, 0x00).unwrap()];
-        let layout = StreamLayout::for_model(model, &[0, 1, 2, 3]);
+        let layout = StreamLayout::for_model(model, &[0, 1, 2, 3], 20_000_000);
         assert_eq!(layout.entity_size, 2);
         assert_eq!(layout.block_bytes(), 8);
 
@@ -3062,7 +3108,7 @@ mod tests {
     #[test]
     fn carries_a_partial_stream_block_across_chunks() {
         let model = &MODELS[lookup_model(0x08, 0x00).unwrap()];
-        let layout = StreamLayout::for_model(model, &[0, 1]);
+        let layout = StreamLayout::for_model(model, &[0, 1], 20_000_000);
         assert_eq!(layout.block_bytes(), 4);
 
         let mut parser = StreamParser::default();
@@ -3110,7 +3156,7 @@ mod tests {
     #[test]
     fn rejects_a_stream_chunk_that_is_not_entity_aligned() {
         let model = &MODELS[lookup_model(0x08, 0x00).unwrap()];
-        let layout = StreamLayout::for_model(model, &[0, 1]);
+        let layout = StreamLayout::for_model(model, &[0, 1], 20_000_000);
         let mut parser = StreamParser::default();
         let mut samples = Vec::new();
         assert!(expand_stream_chunk(&[0u8; 3], &layout, &mut parser, &mut samples).is_err());

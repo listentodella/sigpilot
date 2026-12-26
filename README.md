@@ -210,6 +210,11 @@ sigpilot skill print   # 直接输出内置 SKILL.md 内容
 
 **连接前先退出厂商上位机和其他采集程序。** 例如 KingstVIS 占用 LA2016 时，SigPilot 可能发现设备但无法打开它。
 
+桌面端和 CLI 的低速 Stream 采集会按实际传输量缩小 USB 读取块。以下处理不适用于 Buffer 模式：
+
+- Kingst LA2016 在单通道、采样率不高于 1 MHz 时，硬件同时传输相邻的一路，避免起始数据错位。额外通道的数据不会进入波形、文件或诊断预览。
+- PXLogic 在无硬件触发、外触发和触发输出的标准解码模式下，若填满 4 KiB 需要超过 100 ms，会选择支持的整数倍采样率，再从第一个样点起等间隔抽取。显示、保存和进度均使用所选采样率；实际硬件速率与抽取倍数可在诊断中查看。
+
 - Windows：设备必须使用 libusb 可访问的驱动。只有排除程序占用后仍无法访问，才检查驱动绑定；更换厂商驱动可能影响原厂软件。
 - Linux：检查 USB 权限与设备访问规则，以及是否有其他进程占用。
 - PXLogic 所需 bitstream 随项目提供于 `resources/bitstreams`，许可证见 [原始说明](resources/bitstreams/LICENSE.txt)。

@@ -1165,7 +1165,6 @@ async fn start_capture(
         };
 
         drop(watchdog);
-        // PXLogic reports Cancelled when stopped before its first sample.
         // Preserve the protocol timeout result instead of presenting it as a
         // driver failure; genuine USB errors still follow the error path.
         let capture = match capture {
@@ -1222,6 +1221,12 @@ async fn start_capture(
                 let _ = app.emit("capture_completed", &summary);
                 app_state.remote_events.publish(serde_json::json!({"kind":"capture_finished","session_id":session_id}));
                 Ok(summary)
+            }
+            Err(sigpilot_core::CoreError::Cancelled) if cancel.load(Ordering::Acquire) => {
+                if let Some(error) = graph_error.lock().take() {
+                    return Err(error);
+                }
+                Err("capture_stopped_empty".to_string())
             }
             Err(error) => {
                 #[cfg(feature = "rusb-transport")]
