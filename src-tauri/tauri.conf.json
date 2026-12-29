@@ -31,6 +31,7 @@
     "resources": {
       "../resources/bitstreams": "resources/bitstreams",
       "../resources/firmware": "resources/firmware",
+      "../resources/hlas": "resources/hlas",
       "../resources/native": "resources/native"
     },
     "windows": {

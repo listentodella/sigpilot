@@ -126,6 +126,11 @@ jobs:
       - name: Test Rust workspace
         run: cargo test --workspace
 
+      - name: Test IMU decoders
+        run: |
+          python3 -B tests/imu-hla/test_decoder.py
+          PYTHONPATH=resources/hlas/imu-registers python3 -B -m unittest discover -s tests/imu-hla/qst
+
       - name: Test UI logic
         run: node --test tests/*.test.ts
 
@@ -258,6 +263,8 @@ jobs:
             throw "sigpilot-desktop.exe and sigpilot-cli.exe must be distinct executables"
           }
           node scripts/smoke-native-runtime.mjs "$portableRoot/resources/native"
+          python -B tests/imu-hla/check_bundle.py "$cliExe" "$portableRoot/resources"
+          if ($LASTEXITCODE) { throw "Portable IMU test failed" }
           & $cliExe --version
           & $cliExe devices --json | Out-Null
           $serveStatus = (& $cliExe serve status --json) | ConvertFrom-Json
@@ -282,7 +289,10 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $releaseRoot "sigpilot.exe") -Destination (Join-Path $cliStage "sigpilot-cli.exe")
           Copy-Item -LiteralPath "resources/bitstreams" -Destination (Join-Path $cliStage "resources") -Recurse
           Copy-Item -LiteralPath "resources/firmware" -Destination (Join-Path $cliStage "resources") -Recurse
+          Copy-Item -LiteralPath "resources/hlas" -Destination (Join-Path $cliStage "resources") -Recurse
           Copy-Item -LiteralPath "resources/native" -Destination (Join-Path $cliStage "resources") -Recurse
+          python -B tests/imu-hla/check_bundle.py "$cliStage/sigpilot-cli.exe" "$cliStage/resources"
+          if ($LASTEXITCODE) { throw "Standalone IMU test failed" }
           Compress-Archive -Path "$cliStage/*" -DestinationPath $cliArchive -CompressionLevel Optimal
 
       - name: Upload Windows artifacts
@@ -409,8 +419,10 @@ jobs:
           test -n "$packaged_sidecar"
           packaged_root="$(dirname "$packaged_sidecar")"
           test -f "$(find squashfs-root -type f -name hspi_ddr.bin -print -quit)"
-          test -f "$(find squashfs-root -type f -name sigpilot -print -quit)"
-          dpkg-deb -c "$GITHUB_WORKSPACE/$bundle_root/sigpilot-linux-x64.deb" | grep -q 'lib/udev/rules.d/70-sigpilot-usb.rules'
+          python3 -B "$GITHUB_WORKSPACE/tests/imu-hla/check_bundle.py" squashfs-root/usr/bin/sigpilot squashfs-root/usr/lib/SigPilot/resources
+          dpkg-deb -x "$GITHUB_WORKSPACE/$bundle_root/sigpilot-linux-x64.deb" deb
+          test -f deb/lib/udev/rules.d/70-sigpilot-usb.rules
+          python3 -B "$GITHUB_WORKSPACE/tests/imu-hla/check_bundle.py" deb/usr/bin/sigpilot deb/usr/lib/SigPilot/resources
           node "$GITHUB_WORKSPACE/scripts/smoke-native-runtime.mjs" "$(dirname "$packaged_root")"
 
       - name: Package standalone Linux CLI archive
@@ -422,7 +434,14 @@ jobs:
           mkdir -p "$stage/resources/udev"
           cp "$release_root/sigpilot" "$stage/sigpilot"
           chmod 755 "$stage/sigpilot"
-          cp -R resources/bitstreams resources/firmware resources/native "$stage/resources/"
+          cp -R resources/bitstreams resources/firmware resources/native resources/hlas "$stage/resources/"
+          python3 -B tests/imu-hla/check_bundle.py "$stage/sigpilot" "$stage/resources/"
+          (
+            export HOME="$RUNNER_TEMP/imu-home" PATH="$stage:$PATH"
+            mkdir -p "$HOME"
+            python3 -B tests/imu-hla/check_cli.py --installed
+            python3 -B tests/imu-hla/check_i3c.py --installed
+          )
           cp packaging/linux/70-sigpilot-usb.rules "$stage/resources/udev/70-sigpilot-usb.rules"
           "$stage/sigpilot" --version
           "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
@@ -551,6 +570,7 @@ jobs:
           test -n "$app"
           test -x "$app/Contents/MacOS/sigpilot-desktop"
           test -x "$app/Contents/MacOS/sigpilot"
+          python3 -B tests/imu-hla/check_bundle.py "$app/Contents/MacOS/sigpilot" "$app/Contents/Resources/resources"
           ! cmp -s "$app/Contents/MacOS/sigpilot-desktop" "$app/Contents/MacOS/sigpilot"
           ditto -c -k --sequesterRsrc --keepParent \
             "$app" "$bundle_root/sigpilot-macos-${{ matrix.arch }}.app.zip"
@@ -559,7 +579,8 @@ jobs:
           mkdir -p "$stage/resources"
           cp "$release_root/sigpilot" "$stage/sigpilot"
           chmod 755 "$stage/sigpilot"
-          cp -R resources/bitstreams resources/firmware resources/native "$stage/resources/"
+          cp -R resources/bitstreams resources/firmware resources/native resources/hlas "$stage/resources/"
+          python3 -B tests/imu-hla/check_bundle.py "$stage/sigpilot" "$stage/resources/"
           "$stage/sigpilot" --version
           "$stage/sigpilot" devices --json | jq -e 'length >= 1' >/dev/null
           "$stage/sigpilot" serve status --json | jq -e '.embedded_web_assets == true' >/dev/null

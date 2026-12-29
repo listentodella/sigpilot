@@ -304,6 +304,7 @@ pub(crate) fn native_raw_decode(
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstalledHlaManifest {
+    pub bundled: bool,
     pub alias: String,
     pub path: String,
     pub manifest: Value,
@@ -338,12 +339,45 @@ fn manifest_has_any_hla(manifest: &Value) -> bool {
         })
 }
 
-/// Discover HLA extensions installed in per-user SigPilot data directories (`<data_dir>/hlas/*`).
+/// Resolve a single distribution's HLA store, separate from writable user installs.
+/// Never search the capture directory or arbitrary ancestors for Python extensions.
+fn bundled_hla_store(data_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut stores = Vec::new();
+    if let Some(path) = crate::product_env("SIGPILOT_BUNDLED_HLAS") {
+        stores.push(PathBuf::from(path));
+    }
+    for dir in crate::current_exe_ancestors(1) {
+        stores.push(dir.join("resources/hlas"));
+        if dir.ends_with("MacOS") {
+            stores.push(dir.join("../Resources/resources/hlas"));
+        }
+    }
+    if crate::is_running_from_workspace() {
+        stores.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/hlas"));
+    }
+    stores.extend(data_dirs.iter().map(|dir| dir.join("bundled/hlas")));
+    stores.into_iter().find(|path| path.is_dir())
+}
+
+/// Shared by desktop, remote workbench and CLI. User-installed entries take
+/// precedence, including older packages containing only part of a bundled HLA.
 pub fn discover_installed_hla_manifests() -> Vec<InstalledHlaManifest> {
+    let data_dirs = crate::user_data_dirs();
+    let user_stores = data_dirs.iter().map(|dir| dir.join("hlas"));
+    discover_hla_stores(user_stores, bundled_hla_store(&data_dirs))
+}
+
+fn discover_hla_stores(
+    user_stores: impl Iterator<Item = PathBuf>,
+    bundle: Option<PathBuf>,
+) -> Vec<InstalledHlaManifest> {
     let mut seen_paths = HashSet::new();
+    let mut user_entries = HashSet::new();
     let mut packages = Vec::new();
-    for data_dir in crate::user_data_dirs() {
-        let store = data_dir.join("hlas");
+    let stores = user_stores
+        .map(|dir| (dir, false))
+        .chain(bundle.map(|dir| (dir, true)));
+    for (store, bundled) in stores {
         let Ok(entries) = std::fs::read_dir(&store) else {
             continue;
         };
@@ -366,9 +400,25 @@ pub fn discover_installed_hla_manifests() -> Vec<InstalledHlaManifest> {
             let Ok(text) = std::fs::read_to_string(&canonical) else {
                 continue;
             };
-            let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
+            let Ok(mut manifest) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
+            if let Some(features) = manifest.get_mut("extensions").and_then(Value::as_object_mut) {
+                features.retain(|title, feature| {
+                    if feature["type"] != "HighLevelAnalyzer" {
+                        return true;
+                    }
+                    let Some(entry) = feature["entryPoint"].as_str() else {
+                        return true;
+                    };
+                    let key = (title.to_ascii_lowercase(), entry.to_owned());
+                    if bundled {
+                        return !user_entries.contains(&key);
+                    }
+                    user_entries.insert(key);
+                    true
+                });
+            }
             if !manifest_has_any_hla(&manifest) {
                 continue;
             }
@@ -381,6 +431,7 @@ pub fn discover_installed_hla_manifests() -> Vec<InstalledHlaManifest> {
                 .into_iter()
                 .find_map(|name| std::fs::read_to_string(dir.join(name)).ok());
             packages.push(InstalledHlaManifest {
+                bundled,
                 alias,
                 path: canonical_str,
                 manifest,
@@ -407,7 +458,7 @@ fn extract_extension_folder_hint(raw_path: &str) -> Option<String> {
 /// Resolve an HLA manifest path on the current machine.
 ///
 /// If the stored path does not exist (for example, a capture file saved on another OS/host),
-/// attempts to locate a matching locally installed HLA under `<user_data_dir>/hlas/` by
+/// attempts to locate a matching user-installed or bundled HLA by
 /// extension directory alias + entry point, or by unique entry point match.
 pub fn resolve_manifest_path(manifest_path: &str, entry_point: &str) -> Result<PathBuf> {
     let direct = PathBuf::from(manifest_path);
@@ -708,6 +759,40 @@ mod tests {
         assert!(process.response().is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_ne!(CANCEL_EPOCH.load(Ordering::SeqCst), epoch);
+    }
+
+    #[test]
+    fn bundled_imu_fills_gaps_without_shadowing_a_user_decoder() {
+        let store = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/hlas");
+        let packages = discover_hla_stores(std::iter::empty(), Some(store.clone()));
+        let imu = packages.iter().find(|p| p.alias == "imu-registers").unwrap();
+        assert!(imu.bundled);
+        assert_eq!(imu.manifest["extensions"].as_object().unwrap().len(), 8);
+
+        let temp = std::env::temp_dir().join(format!("sigpilot-hla-user-{}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let local = temp.join("custom-qst");
+        std::fs::create_dir(&local).unwrap();
+        let entry = "HighLevelAnalyzer.Qmi8658Hla";
+        let custom = json!({
+            "name": "Custom",
+            "extensions": {"QMI8658": {"type": "HighLevelAnalyzer", "entryPoint": entry}},
+        });
+        std::fs::write(local.join("extension.json"), custom.to_string()).unwrap();
+        let merged = discover_hla_stores(std::iter::once(temp.clone()), Some(store.clone()));
+        std::fs::remove_dir_all(temp).unwrap();
+        assert!(!merged[0].bundled);
+        assert!(manifest_contains_hla_entry(&merged[0].manifest, entry));
+        let rest = merged.iter().find(|p| p.alias == "imu-registers").unwrap();
+        assert!(!manifest_contains_hla_entry(&rest.manifest, entry));
+        assert_eq!(rest.manifest["extensions"].as_object().unwrap().len(), 7);
+        assert!(manifest_contains_hla_entry(
+            &rest.manifest,
+            "ImuAnalyzer.Bmi323Hla"
+        ));
+        let repeated = discover_hla_stores(std::iter::once(store.clone()), Some(store));
+        assert_eq!(repeated.len(), packages.len());
+        assert!(repeated.iter().all(|p| !p.bundled));
     }
 
     #[test]

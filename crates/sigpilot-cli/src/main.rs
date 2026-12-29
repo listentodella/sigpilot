@@ -588,7 +588,7 @@ PROTOCOL OPTIONS:
       --msb                MSB-first (default: LSB-first)
 
 HLA OPTIONS:
-      --hla <NAME|PATH>    Installed HLA name (from `sigpilot hla list`) or path to extension dir/extension.json
+      --hla <NAME|PATH>    Bundled or installed HLA name (from `sigpilot hla list`) or path to extension dir/extension.json
       --hla-entry <ENTRY>  Explicit Module.Class entry point (auto-picked if extension has one HLA)
       --hla-setting <K=V>  HLA setting override (repeatable)
 
@@ -1061,7 +1061,7 @@ USAGE:
     match sub {
         "list" | "ls" => {
             let json_out = rest.iter().any(|a| a == "--json");
-            let items = list_installed_hlas()?;
+            let items = list_installed_hlas();
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&items)?);
                 return Ok(());

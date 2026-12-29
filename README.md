@@ -158,7 +158,7 @@ sigpilot convert /tmp/capture.sigcap /tmp/capture.sal   # 导出给 Saleae Logic
 sigpilot convert /tmp/capture.sigcap /tmp/capture.vcd   # 导出给 GTKWave
 sigpilot convert /tmp/capture.sigcap /tmp/capture.sr    # 导出给 PulseView / sigrok
 sigpilot hla list --json
-sigpilot hla install /path/to/extension-dir --name qmi8660
+sigpilot hla install /path/to/extension-dir --name my-hla
 ```
 
 > 没有物理硬件时，传入 `--device demo` 即可走通完整的采集、解码与转换链路。
@@ -180,6 +180,8 @@ sigpilot skill print   # 直接输出内置 SKILL.md 内容
 ```
 
 ### 安装方式
+
+桌面端和 CLI 默认包含 [IMU Register Decoders](resources/hlas/imu-registers/README.md)，支持 BMI323、ICM-42688-P、ICM-45608、LSM6DSV、QMI8660、QMI8658、QMA6100P 和 QMA6101T 的 I²C、SPI 解码。前六款还支持 I3C SDR，其中 QMI8658BJ 不支持 IBI。桌面端先添加 Saleae Native 总线解码器，再在「解码器 → ＋ → Extension」选择芯片和上游输入。CLI 可直接使用 `--hla QMI8658`。用户安装的同名同入口 HLA 优先，升级时请检查 `sigpilot hla list --json` 中的路径。
 
 运行时资源（固件、FPGA bitstream、Saleae 原生 LLA sidecar、Python HLA 宿主）会自动从可执行文件真实路径旁的 `resources/` 或 `~/.local/share/sigpilot/` 解析（支持软链接调用，零重复拷贝；可用 `SIGPILOT_HOME` 覆盖）。
 

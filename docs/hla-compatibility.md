@@ -16,6 +16,8 @@ SigPilot 支持在不安装 Logic 2 的情况下，运行明确列入支持清�
 
 ### 扩展加载
 
+桌面端、CLI 和远程工作台共用扩展发现逻辑。发行包将 [IMU Register Decoders](../resources/hlas/imu-registers/README.md) 放在 `resources/hlas/imu-registers`，从源码运行 `tools/install-cli.sh` 时内置扩展复制到数据目录的 `bundled/hlas`。用户安装与卸载只操作数据目录的 `hlas`。当标题和 Python 入口相同时，用户安装优先，内置包的其余型号照常显示。桌面端可在扩展面板停用内置包。
+
 - 本地 `extension.json`；
 - `extensions` 中 `type: "HighLevelAnalyzer"` 的 `Module.Class` 入口；
 - 扩展目录内的辅助 Python 模块；
@@ -54,7 +56,7 @@ SigPilot 富文本与语义扩展字段：
 
 ### 输入与执行
 
-- 首版上游限定为一个 Saleae Native UART、I2C 或 SPI 分析器；
+- 上游可选择一个 Saleae Native UART、I2C、I3C 或 SPI 分析器；
 - 处理完整采集，不按当前可视窗口重置 HLA 状态；
 - 批量传输，默认每批最多 1024 个 FrameV2；
 - 支持 `decode(frame)` 返回 `None`、单个 `AnalyzerFrame` 或列表；

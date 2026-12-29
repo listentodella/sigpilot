@@ -5,7 +5,7 @@ description: Drive multi-vendor logic analyzers (Saleae / Kingst / PXLogic / Dem
 
 # SigPilot Headless Logic Analyzer CLI
 
-`sigpilot` is a standalone, headless multi-vendor logic analyzer CLI. Firmware, FPGA bitstreams, Saleae native LLA sidecars, Python HLA runtime, and user-installed HLAs are resolved automatically from the CLI bundle directory or `~/.local/share/sigpilot/` (overridable via `SIGPILOT_HOME`). No desktop GUI or SigPilot source checkout is required.
+`sigpilot` is a standalone, headless multi-vendor logic analyzer CLI. Firmware, FPGA bitstreams, Saleae native LLA sidecars, Python HLA runtime, bundled and user-installed HLAs are resolved automatically from the CLI bundle directory or `~/.local/share/sigpilot/` (overridable via `SIGPILOT_HOME`). No desktop GUI or SigPilot source checkout is required.
 
 ## Standard Autonomous Workflow
 
@@ -31,7 +31,7 @@ sigpilot capture \
 
 ### 3. Protocol Decoding (Saleae Native LLA + Optional Python HLA)
 ```sh
-# SPI + installed HLA (e.g. qmi8660)
+# SPI + bundled QMI8660 HLA
 sigpilot decode /tmp/capture.sigcap \
   --protocol spi --sclk 0 --mosi 1 --miso 2 --cs 3 --mode 0 \
   --hla qmi8660 \
@@ -59,6 +59,8 @@ sigpilot edges /tmp/capture.sigcap --channel 3 --direction falling --limit 30 --
 - `--from` and `--to` accept time values (`10ms`, `500us`, `1.2s`) or sample indices (`500000`).
 
 ### 5. HLA Management & Lossless Format Conversion
+The bundled `imu-registers` extension supports I2C and SPI for BMI323, ICM-42688-P, ICM-45608, LSM6DSV, QMI8660, QMI8658, QMA6100P and QMA6101T. Use `--hla QMI8658` or another model name directly. The first six support I3C SDR. For IBI, exclude QMI8658BJ. If a trace starts after address assignment, set the known 7-bit address with `--hla-setting i3c_address=0x28`. User-installed entries take precedence. Check paths with `sigpilot hla list --json`.
+
 ```sh
 # Manage local Saleae-compatible Python HLA extensions
 sigpilot hla list --json

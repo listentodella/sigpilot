@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -7,7 +6,7 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
-use sigpilot_core::{primary_user_data_dir, user_data_dirs};
+use sigpilot_core::{hla_backend::discover_installed_hla_manifests, primary_user_data_dir};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstalledHla {
@@ -25,11 +24,16 @@ pub struct HlaEntryInfo {
     pub kind: String,
 }
 
-pub fn hla_store_dirs() -> Vec<PathBuf> {
-    user_data_dirs()
-        .into_iter()
-        .map(|dir| dir.join("hlas"))
-        .collect()
+impl HlaEntryInfo {
+    fn matches(&self, name: &str) -> bool {
+        self.title.eq_ignore_ascii_case(name)
+            || self.entry_point.eq_ignore_ascii_case(name)
+            || self
+                .entry_point
+                .rsplit('.')
+                .next()
+                .is_some_and(|class| class.eq_ignore_ascii_case(name))
+    }
 }
 
 pub fn primary_hla_store_dir() -> Result<PathBuf> {
@@ -38,31 +42,11 @@ pub fn primary_hla_store_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("cannot determine user data directory; set SIGPILOT_HOME or HOME"))
 }
 
-pub fn list_installed_hlas() -> Result<Vec<InstalledHla>> {
-    let mut found = BTreeMap::<String, InstalledHla>::new();
-    for store in hla_store_dirs() {
-        let Ok(entries) = fs::read_dir(&store) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let manifest = dir.join("extension.json");
-            if !manifest.is_file() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if found.contains_key(&name) {
-                continue;
-            }
-            if let Ok(info) = inspect_manifest(&name, &manifest) {
-                found.insert(name, info);
-            }
-        }
-    }
-    Ok(found.into_values().collect())
+pub fn list_installed_hlas() -> Vec<InstalledHla> {
+    discover_installed_hla_manifests()
+        .into_iter()
+        .map(|pkg| manifest_info(&pkg.alias, Path::new(&pkg.path), &pkg.manifest))
+        .collect()
 }
 
 pub fn inspect_manifest(alias: &str, manifest_path: &Path) -> Result<InstalledHla> {
@@ -71,6 +55,10 @@ pub fn inspect_manifest(alias: &str, manifest_path: &Path) -> Result<InstalledHl
     let val: Value = serde_json::from_str(&text)
         .with_context(|| format!("invalid JSON in {}", manifest_path.display()))?;
 
+    Ok(manifest_info(alias, manifest_path, &val))
+}
+
+fn manifest_info(alias: &str, manifest_path: &Path, val: &Value) -> InstalledHla {
     let extension_name = val
         .get("name")
         .and_then(Value::as_str)
@@ -98,13 +86,13 @@ pub fn inspect_manifest(alias: &str, manifest_path: &Path) -> Result<InstalledHl
             }
         }
     }
-    Ok(InstalledHla {
+    InstalledHla {
         name: alias.to_string(),
         extension_name,
         version,
         manifest_path: manifest_path.to_path_buf(),
         entries,
-    })
+    }
 }
 
 /// Resolve `--hla <name-or-path>` and optional `--hla-entry <entry>` into `(manifest_path, entry_point)`.
@@ -115,20 +103,18 @@ pub fn resolve_hla(spec: &str, entry_override: Option<&str>) -> Result<(PathBuf,
     } else if direct.is_dir() && direct.join("extension.json").is_file() {
         direct.join("extension.json")
     } else {
-        let installed = list_installed_hlas()?;
-        let needle = spec.to_ascii_lowercase();
-        let matched = installed.into_iter().find(|h| {
-            h.name.eq_ignore_ascii_case(spec)
-                || h.extension_name.to_ascii_lowercase() == needle
-                || h.entries.iter().any(|e| {
-                    e.title.eq_ignore_ascii_case(spec)
-                        || e.entry_point.eq_ignore_ascii_case(spec)
-                        || e.entry_point
-                            .rsplit('.')
-                            .next()
-                            .is_some_and(|cls| cls.eq_ignore_ascii_case(spec))
-                })
-        });
+        let installed = list_installed_hlas();
+        // A user install and the bundle may provide different entries under one alias.
+        let matched = installed
+            .into_iter()
+            .filter(|h| {
+                h.name.eq_ignore_ascii_case(spec)
+                    || h.extension_name.eq_ignore_ascii_case(spec)
+                    || h.entries.iter().any(|e| e.matches(spec))
+            })
+            .min_by_key(|h| {
+                entry_override.is_some_and(|name| !h.entries.iter().any(|e| e.matches(name)))
+            });
         match matched {
             Some(h) => h.manifest_path,
             None => bail!(
@@ -146,14 +132,7 @@ pub fn resolve_hla(spec: &str, entry_override: Option<&str>) -> Result<(PathBuf,
         .collect();
 
     if let Some(req) = entry_override {
-        if let Some(hit) = hla_entries.iter().find(|e| {
-            e.entry_point == req
-                || e.title.eq_ignore_ascii_case(req)
-                || e.entry_point
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(|cls| cls.eq_ignore_ascii_case(req))
-        }) {
+        if let Some(hit) = hla_entries.iter().find(|e| e.matches(req)) {
             return Ok((manifest_path, hit.entry_point.clone()));
         }
         // Allow explicit Module.Class even if not declared verbatim in extensions map.

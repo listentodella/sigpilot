@@ -1,0 +1,41 @@
+{
+  "name": "IMU Register Decoders",
+  "version": "0.2.0",
+  "apiVersion": "1.0.0",
+  "author": "IMU Register Decoders contributors and Qst",
+  "description": "Eight Bosch, QST, ST and TDK motion sensors. I2C, SPI, I3C and in-band interrupts where supported.",
+  "extensions": {
+    "BMI323": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "ImuAnalyzer.Bmi323Hla"
+    },
+    "ICM-42688-P": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "ImuAnalyzer.Icm42688pHla"
+    },
+    "ICM-45608": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "ImuAnalyzer.Icm45608Hla"
+    },
+    "LSM6DSV": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "ImuAnalyzer.Lsm6dsvHla"
+    },
+    "QMI8660": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "HighLevelAnalyzer.Qmi8660Hla"
+    },
+    "QMI8658": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "HighLevelAnalyzer.Qmi8658Hla"
+    },
+    "QMA6100P": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "HighLevelAnalyzer.Qma6100pHla"
+    },
+    "QMA6101T": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "HighLevelAnalyzer.Qma6101tHla"
+    }
+  }
+}

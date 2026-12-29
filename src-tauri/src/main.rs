@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sigpilot_core::{
+    hla_backend::{discover_installed_hla_manifests, InstalledHlaManifest},
     build_pxview_pwm0_register_script, AnalyzerDecodeSettings, CaptureMetadata, CaptureProgress,
     CaptureSettings, CaptureTriggerMetadata, DecodedFrame, DecoderBackendKind,
     DemoAnalyzerSettings, DeviceInfo, DeviceRegistry, DiagnosticEvent, DiagnosticLevel,
@@ -2612,17 +2613,8 @@ fn read_extension_package(path: String) -> CommandResult<ExtensionPackage> {
 }
 
 #[tauri::command]
-fn discover_local_hla_extensions() -> CommandResult<Vec<ExtensionPackage>> {
-    Ok(
-        sigpilot_core::hla_backend::discover_installed_hla_manifests()
-            .into_iter()
-            .map(|pkg| ExtensionPackage {
-                manifest: pkg.manifest,
-                path: pkg.path,
-                readme: pkg.readme,
-            })
-            .collect(),
-    )
+fn discover_local_hla_extensions() -> CommandResult<Vec<InstalledHlaManifest>> {
+    Ok(discover_installed_hla_manifests())
 }
 
 #[tauri::command]
@@ -2766,6 +2758,7 @@ fn set_bundled_path(name: &str, path: PathBuf, directory: bool) {
 
 fn configure_bundled_resources(app: &tauri::App) -> tauri::Result<()> {
     let resource_dir = app.path().resource_dir()?.join("resources");
+    set_bundled_path("SIGPILOT_BUNDLED_HLAS", resource_dir.join("hlas"), true);
     let bundled_native_dir = resource_dir.join("native");
     #[cfg(debug_assertions)]
     let native_dir = {

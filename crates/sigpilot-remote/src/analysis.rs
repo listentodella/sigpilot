@@ -384,37 +384,18 @@ fn encode(value: impl Serialize) -> ApiResult<Vec<u8>> {
     Ok(body)
 }
 
-#[derive(Clone, Serialize)]
-struct HlaExtensionPackage {
-    path: String,
-    manifest: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    readme: Option<String>,
-}
-
-fn discover_hla_extensions() -> Vec<HlaExtensionPackage> {
-    discover_installed_hla_manifests()
-        .into_iter()
-        .map(|pkg| HlaExtensionPackage {
-            path: pkg.path,
-            manifest: pkg.manifest,
-            readme: pkg.readme,
-        })
-        .collect()
-}
-
 fn is_installed_hla(manifest_path: &str, entry_point: &str) -> bool {
     let Ok(requested) = std::fs::canonicalize(manifest_path) else {
         return false;
     };
     let requested_str = requested.to_string_lossy();
-    discover_hla_extensions().into_iter().any(|pkg| {
+    discover_installed_hla_manifests().into_iter().any(|pkg| {
         pkg.path == requested_str && manifest_contains_hla_entry(&pkg.manifest, entry_point)
     })
 }
 
 async fn hla_extensions(State(service): State<Arc<Service>>) -> Response {
-    run(service, |_| encode(discover_hla_extensions())).await
+    run(service, |_| encode(discover_installed_hla_manifests())).await
 }
 
 #[derive(Deserialize)]

@@ -254,3 +254,32 @@ test("mergeDiscoveredLocalExtensions adds new local HLAs without overriding user
   assert.equal(second[0].enabled, false);
 });
 
+test("bundled HLA survives remounts and upgrades, preserving opt-out and manual overrides", () => {
+  const pkg = {
+    alias: "imu-registers", bundled: true, path: "/mount1/imu-registers/extension.json",
+    manifest: {
+      apiVersion: "1.0.0", author: "Test", name: "IMU", version: "0.2.0",
+      extensions: {
+        QMI8658: { type: "HighLevelAnalyzer" as const, entryPoint: "HighLevelAnalyzer.Qmi8658Hla" },
+        BMI323: { type: "HighLevelAnalyzer" as const, entryPoint: "ImuAnalyzer.Bmi323Hla" },
+      },
+    },
+  };
+  const first = mergeDiscoveredLocalExtensions([], [pkg]);
+  assert.equal(first[0].source, "BuiltIn");
+  assert.equal(extensionAnalyzerChoices(first).length, 2);
+  const next = { ...pkg, path: "/mount2/imu-registers/extension.json", manifest: { ...pkg.manifest, version: "0.3.0" } };
+  const moved = mergeDiscoveredLocalExtensions([{ ...first[0], enabled: false }], [next]);
+  assert.equal(moved.length, 1);
+  assert.equal(moved[0].localPath, next.path);
+  assert.equal(moved[0].manifest.version, "0.3.0");
+  assert.equal(extensionAnalyzerChoices(moved).length, 0);
+  const custom = extensionRecordFromPackage({
+    path: "/custom/extension.json",
+    manifest: { ...pkg.manifest, extensions: { QMI8658: pkg.manifest.extensions.QMI8658 } },
+  });
+  const choices = extensionAnalyzerChoices([...first, custom]);
+  assert.equal(choices.length, 2);
+  assert.equal(choices.find((choice) => choice.name === "QMI8658")?.hla.manifestPath, custom.localPath);
+  assert.deepEqual(mergeDiscoveredLocalExtensions(moved, []), []);
+});

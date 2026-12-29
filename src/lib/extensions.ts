@@ -42,6 +42,8 @@ export interface UiExtensionTemplateRequest {
 }
 
 export interface UiExtensionPackage {
+  alias?: string;
+  bundled?: boolean;
   manifest: UiExtensionManifest;
   path: string;
   readme?: string;
@@ -171,42 +173,30 @@ export function mergeDiscoveredLocalExtensions(
   current: UiExtensionRecord[],
   packages: UiExtensionPackage[],
 ): UiExtensionRecord[] {
-  if (packages.length === 0) return current;
-  const byPath = new Map<string, UiExtensionRecord>();
-  for (const item of current) {
-    if (item.localPath) byPath.set(item.localPath, item);
-  }
-  let changed = false;
-  const updated = [...current];
+  // A fresh AppImage mount or an upgrade can change both the path and the
+  // feature list. Keep the enabled preference by alias, never a stale path.
+  const updated = current.filter((item) => !(item.source === "BuiltIn" && item.localPath));
   for (const pkg of packages) {
-    const existing = byPath.get(pkg.path);
-    if (existing) {
-      const idx = updated.findIndex((item) => item.id === existing.id);
-      if (idx >= 0 && existing.missingOnDisk) {
-        updated[idx] = { ...existing, manifest: pkg.manifest, readme: pkg.readme, missingOnDisk: false };
-        changed = true;
-      }
-      continue;
-    }
     const record = extensionRecordFromPackage(pkg);
-    if (!updated.some((item) => item.id === record.id)) {
-      updated.push(record);
-      changed = true;
-    }
+    const index = updated.findIndex((item) => item.localPath === pkg.path);
+    const previous = updated[index] ?? current.find((item) => item.id === record.id);
+    if (previous) record.enabled = previous.enabled;
+    if (index >= 0) updated[index] = record;
+    else updated.push(record);
   }
-  return changed ? updated : current;
+  return updated;
 }
 
 export function extensionRecordFromPackage(extensionPackage: UiExtensionPackage): UiExtensionRecord {
   return {
     canUpdate: false,
     enabled: true,
-    id: `local-${extensionPackage.path}`,
+    id: extensionPackage.bundled ? `builtin-hla-${extensionPackage.alias}` : `local-${extensionPackage.path}`,
     installed: true,
     localPath: extensionPackage.path,
     manifest: extensionPackage.manifest,
     readme: extensionPackage.readme,
-    source: "Local",
+    source: extensionPackage.bundled ? "BuiltIn" : "Local",
   };
 }
 
@@ -268,9 +258,14 @@ function isUiExtensionRecord(value: unknown): value is UiExtensionRecord {
 
 /** Runnable HLA choices keep the manifest/entry point as their identity. */
 export function extensionAnalyzerChoices(extensions: UiExtensionRecord[], source = "Extension") {
-  return extensions.filter((extension) => extension.installed && extension.enabled && extension.localPath && !extension.missingOnDisk)
-    .flatMap((extension) => Object.entries(extension.manifest.extensions)
-      .filter(([, feature]) => feature.type === "HighLevelAnalyzer")
+  const active = extensions.filter((extension) => extension.installed && extension.enabled && extension.localPath && !extension.missingOnDisk);
+  // Manual imports outside the managed stores are only known to the UI.
+  const overrides = new Set(active.filter((item) => item.source === "Local").flatMap((item) =>
+    Object.entries(item.manifest.extensions).filter(([, feature]) => feature.type === "HighLevelAnalyzer")
+      .map(([name, feature]) => JSON.stringify([name, feature.entryPoint]))));
+  return active.flatMap((extension) => Object.entries(extension.manifest.extensions)
+      .filter(([name, feature]) => feature.type === "HighLevelAnalyzer" &&
+        (extension.source !== "BuiltIn" || !overrides.has(JSON.stringify([name, feature.entryPoint]))))
       .map(([name, feature]) => {
         const cleaned = extension.localPath!.replace(/[\\/]+$/, "");
         return {

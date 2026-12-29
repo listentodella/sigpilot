@@ -25,6 +25,7 @@ sync_dir() {
 echo "==> Syncing runtime resources into $DATA_DIR..."
 sync_dir "$REPO_ROOT/resources/firmware" "$DATA_DIR/firmware"
 sync_dir "$REPO_ROOT/resources/bitstreams" "$DATA_DIR/bitstreams"
+sync_dir "$REPO_ROOT/resources/hlas" "$DATA_DIR/bundled/hlas"
 sync_dir "$REPO_ROOT/resources/native" "$DATA_DIR/native"
 
 BIN_SIZE="$(stat -c%s "$BIN_DIR/sigpilot" 2>/dev/null || wc -c < "$BIN_DIR/sigpilot")"
